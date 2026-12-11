@@ -1,0 +1,22 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Soft warm paper background -->
+    <path
+        android:fillColor="#FFF8E1"
+        android:pathData="M0,0h108v108H0z" />
+    <!-- Notepad sheet -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M26,20h56a7,7 0 0,1 7,7v54a7,7 0 0,1 -7,7H26a7,7 0 0,1 -7,-7V27a7,7 0 0,1 7,-7z" />
+    <!-- Amber header band -->
+    <path
+        android:fillColor="#FFB300"
+        android:pathData="M26,20h56a7,7 0 0,1 7,7v13H19V27a7,7 0 0,1 7,-7z" />
+    <!-- Note text lines -->
+    <path
+        android:fillColor="#90A4AE"
+        android:pathData="M30,50h48a2.5,2.5 0 0,1 0,5H30a2.5,2.5 0 0,1 0,-5zM30,62h48a2.5,2.5 0 0,1 0,5H30a2.5,2.5 0 0,1 0,-5zM30,74h32a2.5,2.5 0 0,1 0,5H30a2.5,2.5 0 0,1 0,-5z" />
+</vector>

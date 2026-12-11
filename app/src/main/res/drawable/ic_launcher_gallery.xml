@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Full-bleed crisp gallery sky -->
+    <path
+        android:fillColor="#E3F2FD"
+        android:pathData="M0,0h108v108H0z" />
+    <!-- Photo card frame -->
+    <path
+        android:fillColor="#42A5F5"
+        android:pathData="M24,26h60a8,8 0 0,1 8,8v40a8,8 0 0,1 -8,8H24a8,8 0 0,1 -8,-8V34a8,8 0 0,1 8,-8z" />
+    <!-- Warm sun -->
+    <path
+        android:fillColor="#FFF176"
+        android:pathData="M70,40a7,7 0 1,0 0,14a7,7 0 1,0 0,-14z" />
+    <!-- Back mountain -->
+    <path
+        android:fillColor="#1E88E5"
+        android:pathData="M48,78l16,-20 18,20z" />
+    <!-- Front mountain -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M22,78l22,-28 24,28z" />
+</vector>

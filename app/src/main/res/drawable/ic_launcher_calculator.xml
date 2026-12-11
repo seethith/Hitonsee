@@ -1,0 +1,30 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Dark modern calculator base -->
+    <path
+        android:fillColor="#263238"
+        android:pathData="M0,0h108v108H0z" />
+    <!-- Display window -->
+    <path
+        android:fillColor="#37474F"
+        android:pathData="M24,22h60a6,6 0 0,1 6,6v16a6,6 0 0,1 -6,6H24a6,6 0 0,1 -6,-6V28a6,6 0 0,1 6,-6z" />
+    <!-- Display digit bar -->
+    <path
+        android:fillColor="#CFD8DC"
+        android:pathData="M56,33h24a3,3 0 0,1 0,6H56a3,3 0 0,1 0,-6z" />
+    <!-- Left buttons -->
+    <path
+        android:fillColor="#ECEFF1"
+        android:pathData="M28,58a7,7 0 1,0 0,14a7,7 0 1,0 0,-14zM48,58a7,7 0 1,0 0,14a7,7 0 1,0 0,-14zM28,77a7,7 0 1,0 0,14a7,7 0 1,0 0,-14zM48,77a7,7 0 1,0 0,14a7,7 0 1,0 0,-14z" />
+    <!-- Accent equals button -->
+    <path
+        android:fillColor="#FF7043"
+        android:pathData="M73,58h7a7,7 0 0,1 7,7v19a7,7 0 0,1 -7,7h-7a7,7 0 0,1 -7,-7V65a7,7 0 0,1 7,-7z" />
+    <!-- Equals bars -->
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M71,71h11v3H71zM71,77h11v3H71z" />
+</vector>

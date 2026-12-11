@@ -1,0 +1,178 @@
+package com.par9uet.jm.reader
+
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import androidx.core.graphics.createBitmap
+import java.io.File
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+internal data class DecodedReaderImage(
+    val bitmap: Bitmap,
+    val aspectRatio: Float,
+)
+
+private const val MAX_SOURCE_PIXELS = 80_000_000L
+
+/** Performs a cheap format/bounds check before a temporary source becomes durable cache. */
+internal fun validateReaderSourceFile(file: File): Pair<Int, Int> {
+    require(file.isFile && file.length() in 1..READER_MAX_SOURCE_BYTES) { "图片源文件无效" }
+    return readBounds(file)
+}
+
+internal fun decodeReaderRawFile(
+    file: File,
+    page: ReaderPage,
+    profile: ReaderDecodeProfile,
+    validatedBounds: Pair<Int, Int>? = null,
+): DecodedReaderImage {
+    require(file.isFile && file.length() in 1..READER_MAX_SOURCE_BYTES) { "图片源文件无效" }
+    val bounds = validatedBounds ?: readBounds(file)
+    val segments = readerScrambleSegmentCount(page.comicId, page.scrambleId, page.speed, page.originSrc)
+    val sampleSize = readerInitialDecodeSampleSize(bounds, profile, segments)
+    val bitmap = try {
+        BitmapFactory.decodeFile(file.absolutePath, decodeOptions(sampleSize, profile)) ?: error("图片解码为空")
+    } catch (error: OutOfMemoryError) {
+        decodeSampledForSeamRecovery(file.absolutePath, bounds, profile, sampleSize * 2)
+    }
+    return reorderAndScaleFallback(bitmap, bounds, segments, profile)
+}
+
+/** OOM fallback: a sampled decode still allows 1:1 reorder without per-segment filtering. */
+private fun decodeSampledForSeamRecovery(
+    path: String,
+    bounds: Pair<Int, Int>,
+    profile: ReaderDecodeProfile,
+    minimumSample: Int,
+): Bitmap {
+    System.gc()
+    val recoverySample = readerRegionSampleSize(
+        width = bounds.first,
+        height = bounds.second,
+        maxPixels = MAX_SOURCE_PIXELS / 4,
+        maxWidth = profile.maxWidth,
+    ).coerceAtLeast(minimumSample)
+    return BitmapFactory.decodeFile(path, decodeOptions(recoverySample, profile)) ?: error("图片解码为空")
+}
+
+internal fun decodeReaderDecodedFile(
+    file: File,
+    profile: ReaderDecodeProfile,
+): DecodedReaderImage? {
+    if (!file.isFile || file.length() !in 1..READER_MAX_SOURCE_BYTES) return null
+    return try {
+        val bounds = readBounds(file)
+        // A decoded-cache file is already at the profile's target size. Never sample it again.
+        val bitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOptions(1, profile))
+            ?: return null
+        DecodedReaderImage(bitmap, bounds.first.toFloat() / bounds.second.toFloat())
+    } catch (_: RuntimeException) {
+        null
+    }
+}
+
+private fun reorderAndScaleFallback(
+    source: Bitmap,
+    bounds: Pair<Int, Int>,
+    segments: Int,
+    profile: ReaderDecodeProfile,
+): DecodedReaderImage {
+    val (width, height) = bounds
+    var ordered = source
+    if (segments > 0) {
+        val ranges = scrambledSourceRanges(height, segments)
+        val assembled = createBitmap(
+            source.width,
+            source.height,
+            source.config ?: Bitmap.Config.ARGB_8888,
+        )
+        val canvas = Canvas(assembled)
+        val paint = Paint(Paint.DITHER_FLAG)
+        var destinationTop = 0
+        ranges.forEach { range ->
+            val sourceTop = sampledBoundary(range.top, height, source.height)
+            val sourceBottom = sampledBoundary(range.bottom, height, source.height)
+            if (sourceBottom > sourceTop) {
+                val rangeHeight = sourceBottom - sourceTop
+                canvas.drawBitmap(
+                    source,
+                    Rect(0, sourceTop, source.width, sourceBottom),
+                    Rect(0, destinationTop, source.width, destinationTop + rangeHeight),
+                    paint,
+                )
+                destinationTop += rangeHeight
+            }
+        }
+        require(destinationTop == source.height) { "图片分段重排高度不一致" }
+        source.recycle()
+        ordered = assembled
+    }
+
+    val targetSize = readerDecodedPageSize(width, height, profile.maxPixels, profile.maxWidth)
+    if (ordered.width <= targetSize.first && ordered.height <= targetSize.second) {
+        return DecodedReaderImage(ordered, width.toFloat() / height.toFloat())
+    }
+    val scaledSize = scaleDownSize(ordered.width, ordered.height, targetSize)
+    if (scaledSize == (ordered.width to ordered.height)) {
+        return DecodedReaderImage(ordered, width.toFloat() / height.toFloat())
+    }
+    val scaled = createBitmap(
+        scaledSize.first,
+        scaledSize.second,
+        ordered.config ?: Bitmap.Config.ARGB_8888,
+    )
+    try {
+        Canvas(scaled).drawBitmap(
+            ordered,
+            null,
+            Rect(0, 0, scaled.width, scaled.height),
+            Paint(Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG),
+        )
+    } catch (error: Throwable) {
+        scaled.recycle()
+        throw error
+    }
+    ordered.recycle()
+    return DecodedReaderImage(scaled, width.toFloat() / height.toFloat())
+}
+
+private fun readBounds(file: File): Pair<Int, Int> {
+    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(file.absolutePath, options)
+    return validateBounds(options.outWidth, options.outHeight)
+}
+
+private fun validateBounds(width: Int, height: Int): Pair<Int, Int> {
+    require(width > 0 && height > 0) { "图片尺寸无效" }
+    require(width.toLong() * height.toLong() <= MAX_SOURCE_PIXELS) { "图片尺寸过大" }
+    return width to height
+}
+
+private fun scaleDownSize(
+    sourceWidth: Int,
+    sourceHeight: Int,
+    targetSize: Pair<Int, Int>,
+): Pair<Int, Int> {
+    val scale = min(
+        1.0,
+        min(
+            targetSize.first.toDouble() / sourceWidth,
+            targetSize.second.toDouble() / sourceHeight,
+        ),
+    )
+    return (sourceWidth * scale).roundToInt().coerceAtLeast(1) to
+        (sourceHeight * scale).roundToInt().coerceAtLeast(1)
+}
+
+@Suppress("DEPRECATION")
+private fun decodeOptions(
+    sampleSize: Int,
+    profile: ReaderDecodeProfile,
+): BitmapFactory.Options = BitmapFactory.Options().apply {
+    inSampleSize = sampleSize.coerceAtLeast(1)
+    inScaled = false
+    inPreferredConfig = if (profile.useRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+}

@@ -1,0 +1,22 @@
+package com.par9uet.jm.core.network
+
+/** Distinguishes manual credentials from automatic session recovery. */
+enum class AuthAttemptOrigin {
+    /** 用户在登录页主动提交。 */
+    MANUAL,
+
+    /** 冷启动只读探活判定会话失效后，用本地凭据恢复（每个进程至多一次）。 */
+    COLD_START_PROBE,
+
+    /** 某个认证请求拿到 401，走 `UserManager.execute` 的恢复通道重登。 */
+    REQUEST_RECOVERY,
+
+    /** 收藏操作与收藏夹同步链路的 401 恢复。 */
+    SYNC_RECOVERY,
+
+    /** 当前已认证线路故障（如 HTTP 5xx/超时）时，自动切到健康备用线路建立会话。 */
+    FAILOVER_RECOVERY,
+
+    /** 未标注来源（测试，或新增调用点忘了标）。计数与告警仍会生效。 */
+    UNSPECIFIED,
+}
