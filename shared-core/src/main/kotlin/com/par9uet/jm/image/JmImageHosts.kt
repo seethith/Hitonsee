@@ -8,7 +8,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * remaining SDK defaults so high-availability `jmapiproxy2.cc` / `jmapiproxy1.cc` mirrors are
  * never truncated out of the active candidate pool.
  */
-internal val SHELF_VERIFIED_IMAGE_HOSTS: List<String> = listOf(
+val SHELF_VERIFIED_IMAGE_HOSTS: List<String> = listOf(
     "cdn-msp2.jmapiproxy2.cc",
     "cdn-msp.jmapiproxy2.cc",
     "cdn-msp3.jmapiproxy2.cc",
@@ -18,14 +18,14 @@ internal val SHELF_VERIFIED_IMAGE_HOSTS: List<String> = listOf(
 )
 
 /** Snapshot of Shelf-verified hosts followed by the SDK's current defaults. */
-internal val JM_IMAGE_HOSTS: List<String>
+val JM_IMAGE_HOSTS: List<String>
     get() = (SHELF_VERIFIED_IMAGE_HOSTS + JmConstants.DEFAULT_IMAGE_DOMAINS).distinct()
 
-internal fun isSdkJmImageHost(host: String): Boolean =
+fun isSdkJmImageHost(host: String): Boolean =
     SHELF_VERIFIED_IMAGE_HOSTS.any { it.equals(host, ignoreCase = true) } ||
         JmConstants.DEFAULT_IMAGE_DOMAINS.any { it.equals(host, ignoreCase = true) }
 
-internal fun normalizeJmImageHost(raw: String?): String? {
+fun normalizeJmImageHost(raw: String?): String? {
     val value = raw?.trim()?.trimEnd('/').orEmpty()
     if (value.isBlank()) return null
     val parsed = (if (value.contains("://")) value else "https://$value").toHttpUrlOrNull()
@@ -55,5 +55,5 @@ internal fun normalizeJmImageHost(raw: String?): String? {
     return host
 }
 
-internal fun isJmImagePathAllowed(path: String): Boolean =
+fun isJmImagePathAllowed(path: String): Boolean =
     path.startsWith("/media/photos/") || path.startsWith("/media/albums/")

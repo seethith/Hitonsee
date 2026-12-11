@@ -1,12 +1,12 @@
 <div align="center">
   <img src="design/logo_readme.png" alt="Hitonsee" width="128">
   <h1>Hitonsee</h1>
-  <p>纯黑无界 OLED 视觉与极速加载体验的第三方漫画阅读 Android 客户端<br>
-  Kotlin + Jetpack Compose + Material 3 · Room 本地库 · OkHttp/DoH 多路竞速网络层 · Koin 依赖注入</p>
+  <p>纯黑无界 OLED 视觉与极速加载体验的第三方漫画阅读客户端（Android / macOS / Windows）<br>
+  Kotlin + Compose Multiplatform / Jetpack Compose · OkHttp/DoH 多路竞速网络层</p>
 </div>
 
 <div align="center">
-  系统要求：Android 11（API 30）及以上 · 协议：GPL-3.0
+  支持平台：Android 11+ · macOS (Apple Silicon / Intel) · Windows 10/11 · 协议：GPL-3.0
 </div>
 
 ---
@@ -28,10 +28,19 @@
 - 变更记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ```bash
-# 运行全量单元测试
-./gradlew :app:testDebugUnitTest
+# 运行共享核心与 Android 全量单元测试
+./gradlew :shared-core:test :app:testDebugUnitTest
 
-# 构建正式签名 Release APK（需先配置本机签名钥匙串）
+# 本地运行桌面端（macOS / Windows）
+./gradlew :desktop:run
+
+# 打包 macOS .dmg（需在 macOS 上执行）
+./gradlew :desktop:packageDmg
+
+# 打包 Windows .msi / .exe（需在 Windows 或 GitHub Actions Release CI 上执行）
+./gradlew :desktop:packageMsi :desktop:packageExe
+
+# 构建正式签名 Android Release APK（需先配置本机签名钥匙串）
 eval "$(./scripts/android signing-env)"
 ./gradlew :app:assembleRelease
 ```

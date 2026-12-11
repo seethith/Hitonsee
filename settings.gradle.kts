@@ -14,4 +14,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Hitonsee"
-include(":app")
+include(":shared-core", ":app", ":desktop")
