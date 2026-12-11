@@ -595,10 +595,7 @@ fun DesktopReaderScreen(
                                     }
                                 }
                             }
-                            VerticalScrollbar(
-                                adapter = rememberScrollbarAdapter(listState),
-                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                            )
+                            DesktopFastScrollbar(listState)
                         }
                     } else {
                         // Single Page Mode (LTR or RTL) — respects widthFraction, zero-flash RAM sync, optional slide animation

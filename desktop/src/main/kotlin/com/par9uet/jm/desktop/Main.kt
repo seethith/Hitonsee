@@ -164,6 +164,9 @@ private fun applyNativeWindowTheme(window: JFrame, darkTheme: Boolean) {
             dwm.DwmSetWindowAttribute(hwnd, 34, borderColor.pointer, 4)
         }
         os.contains("mac") -> runCatching {
+            window.rootPane?.putClientProperty("apple.awt.fullWindowContent", true)
+            window.rootPane?.putClientProperty("apple.awt.transparentTitleBar", true)
+            window.rootPane?.putClientProperty("apple.awt.windowTitleVisible", false)
             window.rootPane?.putClientProperty(
                 "apple.awt.windowAppearance",
                 if (darkTheme) "NSAppearanceNameDarkAqua" else "NSAppearanceNameAqua",

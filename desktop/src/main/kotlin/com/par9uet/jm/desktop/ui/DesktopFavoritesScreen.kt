@@ -105,6 +105,7 @@ fun DesktopFavoritesScreen(
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreFailedPage by remember { mutableIntStateOf(-1) }
+    var lastLoadMoreMs by remember { mutableStateOf(0L) }
     var refreshSuccess by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -197,11 +198,15 @@ fun DesktopFavoritesScreen(
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && last >= total - 8
+            total > 0 && gridState.canScrollBackward && last >= total - 2
         }
     }
     LaunchedEffect(shouldLoadMore, currentPage, totalPages, loading, loadingMore, loadMoreFailedPage) {
         if (shouldLoadMore && user != null && !loading && !loadingMore && currentPage < totalPages && currentPage + 1 != loadMoreFailedPage) {
+            val now = System.currentTimeMillis()
+            val waitMs = 750L - (now - lastLoadMoreMs)
+            if (waitMs > 0L) delay(waitMs)
+            lastLoadMoreMs = System.currentTimeMillis()
             loadPage(currentPage + 1)
         }
     }
@@ -467,7 +472,12 @@ fun DesktopFavoritesScreen(
                     )
                     displayedComics.isEmpty() -> DesktopEmptyOrError("当前筛选条件下暂无收藏漫画")
                     else -> {
-                        Box(modifier = Modifier.fillMaxSize()) {
+                        DesktopMacPullToRefreshBox(
+                            isRefreshing = loading,
+                            atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                            onRefresh = { loadPage(1, isRefresh = true) },
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Fixed(cols),
@@ -496,7 +506,7 @@ fun DesktopFavoritesScreen(
                                         },
                                     )
                                 }
-                                if (loadingMore) {
+                                if (loadingMore && !isDesktopWindows) {
                                     item(span = { GridItemSpan(maxLineSpan) }) {
                                         Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
                                             CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
@@ -504,10 +514,7 @@ fun DesktopFavoritesScreen(
                                     }
                                 }
                             }
-                            VerticalScrollbar(
-                                adapter = rememberScrollbarAdapter(gridState),
-                                modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                            )
+                            DesktopFastScrollbar(gridState)
                         }
                     }
                 }

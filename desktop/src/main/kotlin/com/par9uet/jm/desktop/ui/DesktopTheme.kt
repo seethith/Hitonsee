@@ -1,5 +1,8 @@
 package com.par9uet.jm.desktop.ui
 
+import androidx.compose.foundation.LocalScrollbarStyle
+import androidx.compose.foundation.ScrollbarStyle
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
@@ -7,6 +10,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 
 data class DesktopPalettePreset(
     val id: String,
@@ -129,10 +133,22 @@ fun HitonseeDesktopTheme(
         )
     }
 
+    val scrollbarStyle = ScrollbarStyle(
+        minimalHeight = 40.dp,
+        thickness = 6.dp,
+        shape = RoundedCornerShape(3.dp),
+        hoverDurationMillis = 200,
+        unhoverColor = colors.onBackground.copy(alpha = 0.24f),
+        hoverColor = colors.primary.copy(alpha = 0.85f),
+    )
+
     MaterialTheme(
         colorScheme = colors,
     ) {
-        CompositionLocalProvider(LocalContentColor provides colors.onBackground) {
+        CompositionLocalProvider(
+            LocalContentColor provides colors.onBackground,
+            LocalScrollbarStyle provides scrollbarStyle,
+        ) {
             content()
         }
     }

@@ -72,6 +72,7 @@ import com.par9uet.jm.desktop.core.DesktopStorage
 import io.github.jukomu.jmcomic.api.enums.OrderBy
 import io.github.jukomu.jmcomic.api.enums.TimeOption
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 private val searchOrderOptions = listOf(
@@ -118,6 +119,7 @@ fun DesktopSearchScreen(
     var loading by remember { mutableStateOf(false) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreFailedPage by remember { mutableIntStateOf(-1) }
+    var lastLoadMoreMs by remember { mutableStateOf(0L) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var showExtractDialog by remember { mutableStateOf(false) }
@@ -183,12 +185,16 @@ fun DesktopSearchScreen(
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && last >= total - 8
+            total > 0 && gridState.canScrollBackward && last >= total - 2
         }
     }
 
     LaunchedEffect(shouldLoadMore, currentPage, totalPages, loading, loadingMore, loadMoreFailedPage) {
         if (shouldLoadMore && activeQuery.isNotBlank() && !loading && !loadingMore && currentPage < totalPages && currentPage + 1 != loadMoreFailedPage) {
+            val now = System.currentTimeMillis()
+            val waitMs = 750L - (now - lastLoadMoreMs)
+            if (waitMs > 0L) delay(waitMs)
+            lastLoadMoreMs = System.currentTimeMillis()
             runSearch(activeQuery, currentPage + 1)
         }
     }
@@ -486,32 +492,35 @@ fun DesktopSearchScreen(
                         )
                         comics.isEmpty() -> DesktopEmptyOrError("未找到相关漫画")
                         else -> {
-                            LazyVerticalGrid(
-                                state = gridState,
-                                columns = GridCells.Fixed(cols),
-                                contentPadding = PaddingValues(18.dp),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp),
-                                modifier = Modifier.fillMaxSize(),
-                            ) {
-                                items(comics, key = { it.id }) { comic ->
-                                    DesktopComicCoverCard(
-                                        comic = comic,
-                                        imagePipeline = imagePipeline,
-                                        badgeText = if (comic.id in readIds) "已读" else null,
-                                        onClick = { onOpenComic(comic) },
-                                    )
-                                }
-                                if (loadingMore) {
-                                    item(span = { GridItemSpan(maxLineSpan) }) {
-                                        Box(
-                                            modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                            Box(modifier = Modifier.fillMaxSize()) {
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Fixed(cols),
+                                    contentPadding = PaddingValues(18.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                                    modifier = Modifier.fillMaxSize(),
+                                ) {
+                                    items(comics, key = { it.id }) { comic ->
+                                        DesktopComicCoverCard(
+                                            comic = comic,
+                                            imagePipeline = imagePipeline,
+                                            badgeText = if (comic.id in readIds) "已读" else null,
+                                            onClick = { onOpenComic(comic) },
+                                        )
+                                    }
+                                    if (loadingMore && !isDesktopWindows) {
+                                        item(span = { GridItemSpan(maxLineSpan) }) {
+                                            Box(
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 16.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(22.dp))
+                                            }
                                         }
                                     }
                                 }
+                                DesktopFastScrollbar(gridState)
                             }
                         }
                     }

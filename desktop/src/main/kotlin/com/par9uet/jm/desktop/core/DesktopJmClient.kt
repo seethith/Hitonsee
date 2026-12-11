@@ -415,6 +415,9 @@ class DesktopJmClient(
                 DesktopLog.error("Routing", "API $host 返回 HTTP $code，尝试切换线路")
                 apiHostPenalties[host] = System.currentTimeMillis() + 45_000L
                 lastException = IOException("HTTP $code from $host")
+                if (code == 500 || code == 502 || code == 503 || code == 429) {
+                    runCatching { Thread.sleep(220L) }
+                }
             } catch (e: IOException) {
                 DesktopLog.error("Routing", "API $host 连接异常，切换下一条线路", e)
                 apiHostPenalties[host] = System.currentTimeMillis() + 45_000L
