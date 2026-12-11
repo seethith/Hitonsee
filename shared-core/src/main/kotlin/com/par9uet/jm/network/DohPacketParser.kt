@@ -3,13 +3,13 @@ package com.par9uet.jm.network
 import java.net.InetAddress
 import java.net.UnknownHostException
 
-internal data class DohDnsRecord(
+data class DohDnsRecord(
     val address: InetAddress,
     val ttlSeconds: Long,
 )
 
 /** Small, strict parser for the DNS wire responses returned by a DoH endpoint. */
-internal object DohPacketParser {
+object DohPacketParser {
     const val CLASS_IN = 1
     const val TYPE_A = 1
     const val TYPE_AAAA = 28

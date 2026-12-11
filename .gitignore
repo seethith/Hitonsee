@@ -11,9 +11,14 @@
 release-key
 .debug-screenshot.png
 
-# App module build outputs (merged from app/.gitignore)
+# Module build outputs
 /app/build
 /app/release
+/shared-core/build
+/desktop/build
+*.dmg
+*.msi
+*.exe
 
 # Agent workspace / local env
 .workbuddy/

@@ -901,21 +901,6 @@ internal fun OkHttpClient.forEmbeddedPublicProbe(probeDispatcher: Dispatcher = d
 
 private fun JmDomainManager.domainSnapshot(): List<String> = domains.toTypedArray().asList()
 
-/**
- * Official API hosts verified by JMComic-Shelf (`config.rs`) merged with SDK-discovered hosts,
- * excluding `www.cdnutc.me` which official clients filter out.
- */
-internal val SHELF_VERIFIED_API_DOMAINS: List<String> = listOf(
-    "www.cdnbea.net",
-    "www.cdnhth.net",
-    "www.cdnhjk.net",
-    "www.cdnutc.cc",
-    "www.cdngwc.net",
-    "www.cdngwc.club",
-)
-
-private val EXCLUDED_API_DOMAINS: Set<String> = setOf("www.cdnutc.me")
-
 internal fun mergedEmbeddedApiDomains(sdkDomains: Collection<String>): List<String> =
     (SHELF_VERIFIED_API_DOMAINS + sdkDomains)
         .mapNotNull(::normalizeEmbeddedApiHost)
