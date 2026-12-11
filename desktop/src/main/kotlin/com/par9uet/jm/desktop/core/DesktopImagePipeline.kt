@@ -5,7 +5,9 @@ import androidx.compose.ui.graphics.toComposeImageBitmap
 import io.github.jukomu.jmcomic.core.crypto.JmImageTool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -19,25 +21,33 @@ import okhttp3.Request
 import org.jetbrains.skia.Image
 import org.jetbrains.skia.Rect
 import org.jetbrains.skia.Surface
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
- * High-speed Desktop image & cover pipeline:
- * - Cross-domain-family CDN interleaving & 180ms hedged racing
- * - Separate cover (12-way) & reader page (6-way) concurrency pools so covers never starve pages
- * - Native Skia WebP/JPEG/PNG decoding + JM anti-scrape vertical-slice descrambling
- * - Bounded LRU ImageBitmap memory cache + disk cache
+ * High-speed Desktop image & cover pipeline (aligned with Android ReaderImagePipeline):
+ * - Dedicated priority semaphores: visible pages (6-way) NEVER wait behind background prefetch (3-way)
+ * - In-flight page deduplication: visible page joins an already-running prefetch instead of re-downloading
+ * - Stale prefetch cancellation when reader jumps/scrolls away
+ * - EWMA latency-ranked CDN pool with cross-domain-family interleaving
+ * - Fast 120ms hedged racing for visible reader pages + Body-Stall throughput watchdog
+ * - Native Skia decoding + JM anti-scrape vertical-slice descrambling
  */
 class DesktopImagePipeline(
     private val client: DesktopJmClient,
 ) {
     private val coverSemaphore = Semaphore(12)
-    private val pageSemaphore = Semaphore(6)
+    private val visiblePageSemaphore = Semaphore(6)
+    private val prefetchPageSemaphore = Semaphore(3)
+
     private val hostPenalties = ConcurrentHashMap<String, Long>()
     private val hostEwmaLatencyMs = ConcurrentHashMap<String, Double>()
+    private val inFlightPages = ConcurrentHashMap<String, Deferred<ImageBitmap?>>()
+    private val activePrefetchJobs = ConcurrentHashMap<String, Job>()
+
     private val coverCacheDir = File(DesktopPaths.cacheDir, "covers").apply { mkdirs() }
     private val pageCacheDir = File(DesktopPaths.cacheDir, "pages").apply { mkdirs() }
 
@@ -48,7 +58,7 @@ class DesktopImagePipeline(
         }
     )
 
-    private val prefetchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     fun clearMemoryCache() {
         memoryCache.clear()
@@ -71,8 +81,12 @@ class DesktopImagePipeline(
         }
 
         val path = "/media/albums/${comicId}_3x4.jpg"
-        val bytes = fetchRacedBytes(path, shardSeed = comicId, semaphore = coverSemaphore)
-            ?: return@withContext null
+        val bytes = fetchRacedBytes(
+            path = path,
+            shardSeed = comicId,
+            semaphore = coverSemaphore,
+            hedgeDelayMs = 300L,
+        ) ?: return@withContext null
         val bmp = decodeSkiaBitmap(bytes) ?: return@withContext null
         runCatching { diskFile.writeBytes(bytes) }
         memoryCache[key] = bmp
@@ -93,6 +107,7 @@ class DesktopImagePipeline(
                 path = pathWithQuery,
                 shardSeed = url.hashCode(),
                 semaphore = coverSemaphore,
+                hedgeDelayMs = 300L,
                 extraFallbackUrl = url,
             )
         } else {
@@ -114,6 +129,7 @@ class DesktopImagePipeline(
                     path = parsed.encodedPath,
                     shardSeed = rawAvatarUrl.hashCode(),
                     semaphore = coverSemaphore,
+                    hedgeDelayMs = 300L,
                     extraFallbackUrl = rawAvatarUrl,
                 )
             } else {
@@ -121,7 +137,7 @@ class DesktopImagePipeline(
             }
         } else {
             val clean = if (rawAvatarUrl.startsWith("/")) rawAvatarUrl else "/media/users/$rawAvatarUrl"
-            fetchRacedBytes(clean, shardSeed = rawAvatarUrl.hashCode(), semaphore = coverSemaphore)
+            fetchRacedBytes(clean, shardSeed = rawAvatarUrl.hashCode(), semaphore = coverSemaphore, hedgeDelayMs = 300L)
         } ?: return@withContext null
         val bmp = decodeSkiaBitmap(bytes) ?: return@withContext null
         memoryCache[key] = bmp
@@ -131,15 +147,52 @@ class DesktopImagePipeline(
     suspend fun loadChapterPage(
         page: DesktopChapterPage,
         localFile: File? = null,
+        isPrefetch: Boolean = false,
     ): ImageBitmap? = withContext(Dispatchers.IO) {
         val key = "page:${page.photoId}:${page.filename}"
         memoryCache[key]?.let { return@withContext it }
 
-        // 1. Offline downloaded file (already descrambled PNG/WebP or raw)
+        // Join an already-running download for the exact same page (in-flight deduplication!)
+        inFlightPages[key]?.takeIf { !it.isCancelled }?.let { existing ->
+            val joined = runCatching { existing.await() }.getOrNull()
+            if (joined != null) return@withContext joined
+        }
+
+        val deferred = ioScope.async {
+            try {
+                loadChapterPageInternal(key, page, localFile, isPrefetch)
+            } finally {
+                inFlightPages.remove(key)
+            }
+        }
+        val prev = inFlightPages.putIfAbsent(key, deferred)
+        val active = if (prev != null && !prev.isCancelled) {
+            deferred.cancel()
+            prev
+        } else {
+            deferred
+        }
+        try {
+            active.await()
+        } catch (ce: CancellationException) {
+            if (isPrefetch) active.cancel()
+            throw ce
+        }
+    }
+
+    private suspend fun loadChapterPageInternal(
+        key: String,
+        page: DesktopChapterPage,
+        localFile: File?,
+        isPrefetch: Boolean,
+    ): ImageBitmap? {
+        memoryCache[key]?.let { return it }
+
+        // 1. Offline downloaded file (already descrambled)
         if (localFile != null && localFile.exists() && localFile.length() > 128L) {
             decodeSkiaBitmap(localFile.readBytes())?.let { bmp ->
                 memoryCache[key] = bmp
-                return@withContext bmp
+                return bmp
             }
         }
 
@@ -151,20 +204,24 @@ class DesktopImagePipeline(
             fetchRacedBytes(
                 path = page.urlPath,
                 shardSeed = (page.photoId.toInt() xor page.filename.hashCode()),
-                semaphore = pageSemaphore,
+                semaphore = if (isPrefetch) prefetchPageSemaphore else visiblePageSemaphore,
+                // Visible reader pages race at 120ms (matching Android's fast visible hedge!);
+                // background prefetch hedges conservatively at 400ms to conserve bandwidth.
+                hedgeDelayMs = if (isPrefetch) 400L else 120L,
             )?.also { bytes -> runCatching { cacheFile.writeBytes(bytes) } }
-        } ?: return@withContext null
+        } ?: return null
 
-        val bmp = decodeAndDescramble(rawBytes, page) ?: return@withContext null
+        val bmp = decodeAndDescramble(rawBytes, page) ?: return null
         memoryCache[key] = bmp
-        bmp
+        return bmp
     }
 
     suspend fun downloadAndDescrambleToPngBytes(page: DesktopChapterPage): ByteArray? = withContext(Dispatchers.IO) {
         val rawBytes = fetchRacedBytes(
             path = page.urlPath,
             shardSeed = (page.photoId.toInt() xor page.filename.hashCode()),
-            semaphore = pageSemaphore,
+            semaphore = prefetchPageSemaphore,
+            hedgeDelayMs = 350L,
         ) ?: return@withContext null
         val skia = decodeAndDescrambleSkia(rawBytes, page) ?: return@withContext null
         try {
@@ -177,17 +234,39 @@ class DesktopImagePipeline(
     }
 
     suspend fun downloadCoverBytes(comicId: Int): ByteArray? = withContext(Dispatchers.IO) {
-        fetchRacedBytes("/media/albums/${comicId}_3x4.jpg", shardSeed = comicId, semaphore = coverSemaphore)
+        fetchRacedBytes("/media/albums/${comicId}_3x4.jpg", shardSeed = comicId, semaphore = coverSemaphore, hedgeDelayMs = 300L)
     }
 
+    /**
+     * Prefetches target window pages and cancels any stale prefetch jobs outside the active window
+     * so fast scrolling never clogs the pipeline with pages you already scrolled past.
+     */
     fun prefetchPages(pages: List<DesktopChapterPage>) {
-        pages.forEach { page ->
-            val key = "page:${page.photoId}:${page.filename}"
-            if (memoryCache.containsKey(key)) return@forEach
-            prefetchScope.async {
-                runCatching { loadChapterPage(page) }
+        val keepKeys = pages.map { "page:${it.photoId}:${it.filename}" }.toSet()
+        // Cancel stale prefetches outside the current reading window
+        activePrefetchJobs.entries.toList().forEach { (k, job) ->
+            if (k !in keepKeys) {
+                job.cancel()
+                activePrefetchJobs.remove(k)
             }
         }
+        pages.forEach { page ->
+            val key = "page:${page.photoId}:${page.filename}"
+            if (memoryCache.containsKey(key) || activePrefetchJobs[key]?.isActive == true) return@forEach
+            val job = ioScope.async {
+                try {
+                    runCatching { loadChapterPage(page, isPrefetch = true) }
+                } finally {
+                    activePrefetchJobs.remove(key)
+                }
+            }
+            activePrefetchJobs[key] = job
+        }
+    }
+
+    fun cancelAllPrefetches() {
+        activePrefetchJobs.values.forEach { it.cancel() }
+        activePrefetchJobs.clear()
     }
 
     private fun isJmImagePath(path: String): Boolean =
@@ -209,7 +288,7 @@ class DesktopImagePipeline(
         )
         val interleaved = interleaveByFamily(ranked)
         if (interleaved.size <= 2) return interleaved
-        // Only shard lightly across top-2 distinct-family hosts when BOTH are genuinely fast (< 450ms)
+        // Shard lightly across top-2 distinct-family hosts when BOTH are genuinely fast (< 450ms)
         val lat0 = hostEwmaLatencyMs[interleaved[0]] ?: 360.0
         val lat1 = hostEwmaLatencyMs[interleaved[1]] ?: 360.0
         return if (lat1 <= lat0 * 1.45 && lat1 < 450.0 && abs(shardSeed) % 2 == 1) {
@@ -244,6 +323,7 @@ class DesktopImagePipeline(
         path: String,
         shardSeed: Int,
         semaphore: Semaphore,
+        hedgeDelayMs: Long = 200L,
         extraFallbackUrl: String? = null,
     ): ByteArray? = semaphore.withPermit {
         val hosts = orderedHosts(shardSeed)
@@ -254,13 +334,11 @@ class DesktopImagePipeline(
         val second = hosts.drop(1).firstOrNull { domainFamily(it) != domainFamily(first) }
             ?: hosts.getOrNull(1)
 
-        // Hedged race: start primary; only hedge to a second distinct family if primary takes > 350ms
-        // (avoids wasting 2x sockets/bandwidth when primary responds in ~180ms!).
         val winner = if (second != null) {
             coroutineScope {
                 val primary = async(Dispatchers.IO) { fetchFromHost(first, path) }
                 val backup = async(Dispatchers.IO) {
-                    delay(350L)
+                    delay(hedgeDelayMs)
                     fetchFromHost(second, path)
                 }
                 try {
@@ -312,19 +390,43 @@ class DesktopImagePipeline(
         return bytes
     }
 
+    /**
+     * Fetches image bytes with a Body-Stall watchdog: if a CDN node connects but trickles < 8 KB/s
+     * after 2.5s elapsed, abort early so the raced backup / next healthy CDN completes immediately!
+     */
     private fun fetchDirectBytes(url: String): ByteArray? {
         return runCatching {
             val req = Request.Builder()
                 .url(url)
                 .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8")
                 .build()
-            client.imageHttpClient.newCall(req).execute().use { resp ->
+            val call = client.imageHttpClient.newCall(req)
+            call.execute().use { resp ->
                 if (!resp.isSuccessful) return null
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
                 if (contentType.contains("text/html") || contentType.contains("application/json")) {
                     return null
                 }
-                val bytes = resp.body.bytes()
+                val stream = resp.body.byteStream()
+                val out = ByteArrayOutputStream(32 * 1024)
+                val buf = ByteArray(16 * 1024)
+                val bodyStartMs = System.currentTimeMillis()
+                var totalRead = 0L
+                while (true) {
+                    val n = stream.read(buf)
+                    if (n < 0) break
+                    if (n > 0) {
+                        out.write(buf, 0, n)
+                        totalRead += n
+                    }
+                    val elapsed = System.currentTimeMillis() - bodyStartMs
+                    // Body-stall check: if after 2.5s average throughput is below 8 KB/s, fail fast!
+                    if (elapsed > 2_500L && totalRead < (elapsed * 8L)) {
+                        call.cancel()
+                        return null
+                    }
+                }
+                val bytes = out.toByteArray()
                 if (bytes.size < 128) null else bytes
             }
         }.getOrNull()

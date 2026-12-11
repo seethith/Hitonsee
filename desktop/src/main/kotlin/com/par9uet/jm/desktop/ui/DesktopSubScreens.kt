@@ -174,12 +174,7 @@ fun DesktopHistoryScreen(
                     DesktopEmptyOrError("暂无本地阅读历史")
                 } else {
                     val gridState = rememberLazyGridState()
-                    DesktopMacPullToRefreshBox(
-                        isRefreshing = refreshing,
-                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
-                        onRefresh = { refreshHistory() },
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(cols),
@@ -324,12 +319,7 @@ fun DesktopDownloadsScreen(
                     DesktopEmptyOrError("暂无已下载的离线漫画")
                 } else {
                     val gridState = rememberLazyGridState()
-                    DesktopMacPullToRefreshBox(
-                        isRefreshing = refreshing,
-                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
-                        onRefresh = { refreshDownloads() },
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(cols),

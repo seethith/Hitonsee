@@ -296,7 +296,10 @@ fun DesktopReaderScreen(
         if (pages.isNotEmpty()) persistProgress()
     }
     DisposableEffect(Unit) {
-        onDispose { persistProgress() }
+        onDispose {
+            persistProgress()
+            imagePipeline.cancelAllPrefetches()
+        }
     }
 
     // Auto-scroll coroutine

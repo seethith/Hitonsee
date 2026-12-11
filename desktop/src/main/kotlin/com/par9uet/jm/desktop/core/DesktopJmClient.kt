@@ -522,9 +522,9 @@ class DesktopJmClient(
         })
         .dns(dohDns)
         .proxySelector(dynamicProxySelector)
-        .connectTimeout(4, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
-        .callTimeout(12, TimeUnit.SECONDS)
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(9, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val req = chain.request().newBuilder()
                 .header("User-Agent", DESKTOP_MOBILE_UA)
@@ -641,7 +641,7 @@ class DesktopJmClient(
     suspend fun fetchPromoteSections(): Result<List<DesktopPromoteSection>> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val list = withApiCall("getPromote") { apiClient.getPromote() }
-            list.map { sec ->
+            val mapped = list.map { sec ->
                 val comics = sec.content.orEmpty().mapNotNull { mapPromoteComic(it) }
                 DesktopPromoteSection(
                     id = sec.id.orEmpty(),
@@ -649,6 +649,12 @@ class DesktopJmClient(
                     raw = sec,
                     initialComics = comics,
                 )
+            }.filter { it.initialComics.isNotEmpty() }
+            // Match Android HomeViewModel.swapFirstTwoHomePages: put "C108&推荐本本" (index 1) first as default!
+            if (mapped.size >= 2) {
+                listOf(mapped[1], mapped[0]) + mapped.drop(2)
+            } else {
+                mapped
             }
         }
     }
