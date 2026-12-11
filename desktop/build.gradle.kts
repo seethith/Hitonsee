@@ -56,7 +56,7 @@ compose.desktop {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Exe)
             packageName = "Hitonsee"
             packageVersion = versionNameProp.get()
-            description = "纯黑无界 OLED 视觉与极速加载体验的第三方漫画阅读客户端"
+            description = "Hitonsee Desktop Manga Reader"
             vendor = "Hitonsee"
             licenseFile.set(rootProject.file("LICENSE"))
 

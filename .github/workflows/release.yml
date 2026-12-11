@@ -162,10 +162,24 @@ jobs:
       - name: Package Windows MSI & EXE
         shell: pwsh
         run: |
+          if (Test-Path "C:\Program Files (x86)\Inno Setup 6") {
+            $env:Path = "C:\Program Files (x86)\Inno Setup 6;$env:Path"
+          }
           .\gradlew.bat :desktop:packageMsi :desktop:packageExe --console=plain --no-daemon
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem -Path desktop/build/compose/logs -Recurse -Filter *.txt -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.FullName) ==="
+              Get-Content $_.FullName
+            }
+            exit $LASTEXITCODE
+          }
           New-Item -ItemType Directory -Force -Path dist-windows | Out-Null
           Copy-Item desktop/build/compose/binaries/main/msi/*.msi dist-windows/ -ErrorAction SilentlyContinue
           Copy-Item desktop/build/compose/binaries/main/exe/*.exe dist-windows/ -ErrorAction SilentlyContinue
+          $ver = (Select-String -Path version.properties -Pattern '^VERSION_NAME=').Line.Split('=')[1].Trim()
+          if (Test-Path "desktop/build/compose/binaries/main/app/Hitonsee") {
+            Compress-Archive -Path "desktop/build/compose/binaries/main/app/Hitonsee/*" -DestinationPath "dist-windows/Hitonsee-$ver-windows-portable.zip" -Force
+          }
           Get-ChildItem dist-windows
 
       - name: Upload Windows installer artifact
