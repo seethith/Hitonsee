@@ -1,0 +1,81 @@
+package com.par9uet.jm.ui.navigation
+
+import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import org.junit.Assert.assertTrue
+import org.junit.Assert.assertSame
+import org.junit.Rule
+import org.junit.Test
+
+class RetainedMainNavigationTest {
+    @get:Rule val compose = createComposeRule()
+
+    @Test fun onlineReaderBackStackSurvivesLockAndSavedStateRecreation() = checkRestoration("comicRead/42")
+    @Test fun localReaderBackStackSurvivesLockAndSavedStateRecreation() = checkRestoration("localComicRead/42")
+
+    @Test
+    fun unlockingReusesTheActivityNavigationController() {
+        val visible = mutableStateOf(true)
+        lateinit var nav: NavHostController
+        compose.setContent {
+            RetainedMainNavigation(visible.value) { controller ->
+                nav = controller
+                NavHost(controller, "home") {
+                    composable("home") { Text("Home") }
+                    composable("comicRead/{id}") { Text("Online reader") }
+                }
+            }
+        }
+        val original = compose.runOnIdle {
+            nav.navigate("comicRead/42")
+            nav
+        }
+        repeat(3) {
+            compose.runOnIdle { visible.value = false }
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText("Online reader").fetchSemanticsNodes().isEmpty()
+            }
+            compose.runOnIdle { visible.value = true }
+            compose.onNodeWithText("Online reader").assertIsDisplayed()
+            compose.runOnIdle { assertSame(original, nav) }
+        }
+        compose.runOnIdle { assertTrue(nav.popBackStack()) }
+        compose.onNodeWithText("Home").assertIsDisplayed()
+    }
+
+    private fun checkRestoration(route: String) {
+        val visible = mutableStateOf(true)
+        lateinit var nav: NavHostController
+        val restoration = StateRestorationTester(compose)
+        restoration.setContent {
+            RetainedMainNavigation(visible.value) { controller ->
+                nav = controller
+                NavHost(controller, "home") {
+                    composable("home") { Text("Home") }
+                    composable("comicRead/{id}") { Text("Online reader") }
+                    composable("localComicRead/{id}") { Text("Local reader") }
+                }
+            }
+        }
+        compose.runOnIdle { nav.navigate(route) }
+        compose.onNodeWithText(if (route.startsWith("local")) "Local reader" else "Online reader").assertIsDisplayed()
+        compose.runOnIdle { visible.value = false }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText(if (route.startsWith("local")) "Local reader" else "Online reader")
+                .fetchSemanticsNodes().isEmpty()
+        }
+        restoration.emulateSavedInstanceStateRestore()
+        compose.runOnIdle { visible.value = true }
+        compose.onNodeWithText(if (route.startsWith("local")) "Local reader" else "Online reader").assertIsDisplayed()
+        compose.runOnIdle { assertTrue(nav.popBackStack()) }
+        compose.onNodeWithText("Home").assertIsDisplayed()
+    }
+}

@@ -1,0 +1,36 @@
+*.iml
+.gradle
+/.kotlin
+/local.properties
+/.idea/
+.DS_Store
+/build
+/captures
+.externalNativeBuild
+.cxx
+release-key
+.debug-screenshot.png
+
+# App module build outputs (merged from app/.gitignore)
+/app/build
+/app/release
+
+# Agent workspace / local env
+.workbuddy/
+.codex/
+.ua/
+# dsh-ops creates local locks alongside edited files
+.dsh-ops-*.lock
+.env*
+!.env.example
+
+# Signing / packaged artifacts
+*.p12
+*.jks
+*.keystore
+*.apk
+*.aab
+__pycache__/
+
+# Lab: 分析用样本 APK 与反编译产物，不入库
+/Lab/

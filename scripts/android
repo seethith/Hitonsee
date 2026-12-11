@@ -1,0 +1,732 @@
+#!/usr/bin/env bash
+# Hitonsee 统一 Android 调试 CLI。
+# 后续所有真机/模拟器调试默认走本入口，不要再裸写 adb 长命令。
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+cd "$PROJECT_DIR"
+
+# 不要把空的 -Dhttps.proxyPort= 等传给 Gradle：JVM 会打
+# "Invalid https.proxyPort '', using default 443" 警告，且并未真正清掉代理。
+# 本仓库 gradle.properties 不配代理；若环境代理干扰构建，用
+# ~/.gradle/gradle.properties 或显式 JAVA_OPTS，不要在本脚本塞空系统属性。
+GRADLE_FLAGS=""
+DEBUG_APPLICATION_ID="hitonsee.app.debug"
+RELEASE_APPLICATION_ID="hitonsee.app"
+TEST_PACKAGE="hitonsee.app.debug.test"
+RUNNER="androidx.test.runner.AndroidJUnitRunner"
+
+# Gradle JDK 守卫：严格锁定非 GraalVM 的 OpenJDK 21，见该文件头部的说明。
+# 与 scripts/run-instrumented-tests.sh 共用同一份实现，避免两处规则各自漂移。
+source "$SCRIPT_DIR/jdk-guard.sh"
+
+# 发布签名密钥：密钥库 release-key/Hitonsee-Key.p12，别名 Hitonsee-Key。
+# 密码存在 macOS 钥匙串条目 KEYCHAIN_SIGNING_ITEM 里（acct 见 KEYCHAIN_ACCOUNT）。
+# 取用：eval "$(./scripts/android signing-env)"
+KEYCHAIN_SIGNING_ITEM="Hitonsee-Key"
+KEYCHAIN_ACCOUNT="seethith"
+
+# ---------------------------------------------------------------------------
+# SDK / PATH
+# ---------------------------------------------------------------------------
+
+detect_sdk() {
+  if [ -n "${ANDROID_HOME:-}" ] && [ -d "$ANDROID_HOME" ]; then
+    printf '%s\n' "$ANDROID_HOME"; return 0
+  fi
+  if [ -n "${ANDROID_SDK_ROOT:-}" ] && [ -d "$ANDROID_SDK_ROOT" ]; then
+    printf '%s\n' "$ANDROID_SDK_ROOT"; return 0
+  fi
+  local candidate
+  for candidate in \
+    "$HOME/Library/Android/sdk" \
+    "/opt/homebrew/share/android-commandlinetools" \
+    "/usr/local/share/android-commandlinetools" \
+    "$HOME/Android/Sdk"
+  do
+    if [ -d "$candidate/platforms" ] || [ -d "$candidate/platform-tools" ]; then
+      printf '%s\n' "$candidate"; return 0
+    fi
+  done
+  return 1
+}
+
+SDK_ROOT="$(detect_sdk)" || {
+  echo "找不到 Android SDK。请安装 android-commandlinetools，或设置 ANDROID_HOME。" >&2
+  exit 1
+}
+export ANDROID_HOME="$SDK_ROOT"
+export ANDROID_SDK_ROOT="$SDK_ROOT"
+
+CMDLINE_BIN="$SDK_ROOT/cmdline-tools/latest/bin"
+[ -d "$CMDLINE_BIN" ] || CMDLINE_BIN="$SDK_ROOT/cmdline-tools/bin"
+PLATFORM_TOOLS="$SDK_ROOT/platform-tools"
+BUILD_TOOLS="$(ls -1d "$SDK_ROOT"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
+
+export PATH="$CMDLINE_BIN:$PLATFORM_TOOLS:${BUILD_TOOLS:+$BUILD_TOOLS:}$PATH"
+
+ADB="${PLATFORM_TOOLS}/adb"
+SDKMANAGER="${CMDLINE_BIN}/sdkmanager"
+AVDMANAGER="${CMDLINE_BIN}/avdmanager"
+APKANALYZER="${CMDLINE_BIN}/apkanalyzer"
+AAPT="${BUILD_TOOLS:+$BUILD_TOOLS/aapt}"
+APKSIGNER="${BUILD_TOOLS:+$BUILD_TOOLS/apksigner}"
+[ -x "$ADB" ] || ADB="$(command -v adb)"
+
+# ---------------------------------------------------------------------------
+# Device helpers（真机优先）。install-debug.sh 已改为转调到本脚本，共用这一份实现。
+# ---------------------------------------------------------------------------
+
+is_emulator() {
+  local serial="$1" qemu characteristics
+  case "$serial" in
+    emulator-*) return 0 ;;
+  esac
+  qemu="$("$ADB" -s "$serial" shell getprop ro.kernel.qemu </dev/null 2>/dev/null | tr -d '\r\n' || true)"
+  if [ "$qemu" = "1" ]; then
+    return 0
+  fi
+  characteristics="$("$ADB" -s "$serial" shell getprop ro.build.characteristics </dev/null 2>/dev/null | tr -d '\r\n' || true)"
+  case "$characteristics" in
+    *emulator*) return 0 ;;
+  esac
+  return 1
+}
+
+device_table() {
+  local serial state details kind
+  while read -r serial state details; do
+    [ -z "$serial" ] && continue
+    if [ "$state" != "device" ]; then
+      printf '  %s [%s]\n' "$serial" "$state"
+      continue
+    fi
+    if is_emulator "$serial"; then kind="模拟器"; else kind="真机"; fi
+    local model codename
+    model="$("$ADB" -s "$serial" shell getprop ro.product.model </dev/null 2>/dev/null | tr -d '\r\n' || true)"
+    codename="$(device_codename "$serial")"
+    printf '  %s [%s] — %s%s\n' "$serial" "$kind" "$codename" "${model:+ ($model)}"
+  done < <("$ADB" devices -l | sed -n '2,$p')
+}
+
+list_phones() {
+  local serial state
+  while read -r serial state; do
+    [ -z "$serial" ] || [ "$state" != "device" ] && continue
+    is_emulator "$serial" && continue
+    printf '%s\n' "$serial"
+  done < <("$ADB" devices | sed -n '2,$p')
+}
+
+select_device() {
+  local requested="${1:-}" state
+  if [ -n "$requested" ]; then
+    state="$("$ADB" -s "$requested" get-state 2>/dev/null || true)"
+    if [ "$state" != "device" ]; then
+      echo "设备 '$requested' 不可用（${state:-未连接}）。当前设备：" >&2
+      device_table >&2
+      return 1
+    fi
+    printf '%s\n' "$requested"
+    return 0
+  fi
+  local phones count
+  phones="$(list_phones)"
+  if [ -z "$phones" ]; then
+    echo "没有检测到真机。当前设备：" >&2
+    device_table >&2
+    echo "手机请打开「开发者选项 → 无线调试」并完成配对；USB 时确认已授权调试。" >&2
+    return 1
+  fi
+  count="$(printf '%s\n' "$phones" | wc -l | tr -d ' ')"
+  if [ "$count" -gt 1 ]; then
+    echo "检测到多台真机，请指定序列号：" >&2
+    printf '%s\n' "$phones" | sed 's/^/  /' >&2
+    return 1
+  fi
+  printf '%s\n' "$phones"
+}
+
+# install-debug 专用：未指定 serial 时返回**全部**已连接真机（一行一台），
+# 多机并排调试不用再手写循环；指定了 serial 仍只装那一台。
+select_install_targets() {
+  local requested="${1:-}" phones
+  if [ -n "$requested" ]; then
+    select_device "$requested"
+    return
+  fi
+  phones="$(list_phones)"
+  if [ -z "$phones" ]; then
+    echo "没有检测到真机。当前设备：" >&2
+    device_table >&2
+    echo "手机请打开「开发者选项 → 无线调试」并完成配对；USB 时确认已授权调试。" >&2
+    return 1
+  fi
+  printf '%s\n' "$phones"
+}
+
+latest_apk() {
+  local dir="$1"
+  ls -t "$dir"/*.apk 2>/dev/null | head -1
+}
+
+# ---------------------------------------------------------------------------
+# install-debug 进度输出（正常路径中文；报错/警告英文）
+# ---------------------------------------------------------------------------
+
+# 最近一次 run_with_progress 的耗时（秒）。
+LAST_DURATION_SEC=0
+
+_hr_now() { date +%s; }
+
+# 设备代号（如 elish）；取不到则退回 model，再退回 serial。
+device_codename() {
+  local serial="$1" name
+  name="$("$ADB" -s "$serial" shell getprop ro.product.device </dev/null 2>/dev/null | tr -d '\r\n' || true)"
+  if [ -z "$name" ]; then
+    name="$("$ADB" -s "$serial" shell getprop ro.product.model </dev/null 2>/dev/null | tr -d '\r\n' || true)"
+  fi
+  printf '%s' "${name:-$serial}"
+}
+
+# 24 格游动进度条（indeterminate）。
+progress_bar() {
+  local frame="$1" width=24 span=6
+  local pos i bar=""
+  pos=$(( frame % (width + span) ))
+  i=0
+  while [ "$i" -lt "$width" ]; do
+    if [ "$i" -ge "$pos" ] && [ "$i" -lt $((pos + span)) ]; then
+      bar="${bar}█"
+    else
+      bar="${bar}░"
+    fi
+    i=$((i + 1))
+  done
+  printf '%s' "$bar"
+}
+
+# run_with_progress <label> <log_file> <cmd...>
+# 命令输出进 log_file；TTY 上刷进度条 + 已用秒数。失败时英文报错并回放日志尾部。
+run_with_progress() {
+  local label="$1" log_file="$2"
+  shift 2
+  local start_ts elapsed rc=0 frame=0 cmd_pid
+  start_ts="$(_hr_now)"
+  LAST_DURATION_SEC=0
+  mkdir -p "$(dirname "$log_file")"
+  : >"$log_file"
+
+  "$@" >>"$log_file" 2>&1 &
+  cmd_pid=$!
+
+  if [ -t 1 ]; then
+    while kill -0 "$cmd_pid" 2>/dev/null; do
+      elapsed=$(( $(_hr_now) - start_ts ))
+      printf '\r%s %s %2ds' "$label" "$(progress_bar "$frame")" "$elapsed"
+      frame=$((frame + 1))
+      sleep 0.12
+    done
+    printf '\r\033[K'
+  else
+    printf '%s\n' "$label"
+  fi
+
+  set +e
+  wait "$cmd_pid"
+  rc=$?
+  set -e
+  elapsed=$(( $(_hr_now) - start_ts ))
+  LAST_DURATION_SEC=$elapsed
+  if [ "$rc" -ne 0 ]; then
+    echo "[ERROR] ${label} failed (exit ${rc}) after ${elapsed}s. Log: ${log_file}" >&2
+    if [ -s "$log_file" ]; then
+      echo "[ERROR] ---- last 40 log lines ----" >&2
+      tail -n 40 "$log_file" >&2
+    fi
+    return "$rc"
+  fi
+  return 0
+}
+
+usage() {
+  cat <<'USAGE'
+Hitonsee Android 调试 CLI
+
+用法：./scripts/android <命令> [参数]
+
+设备与环境
+  doctor                 检查 SDK / adb / JAVA_HOME / 设备
+  devices                列出设备（真机/模拟器）
+  adb-pair <ip:port> [配对码]  无线调试配对（开发者选项 → 无线调试 → 使用配对码）
+  adb-connect <ip:port>  连接已配对的无线调试设备（用无线调试页「IP 和端口」，不是配对端口）
+  adb-reconnect [ip:port]  重连无线调试：先 mDNS 自动发现，再尝试指定 ip:port
+  sdk-list               已安装的 SDK 包
+  sdk-update [pkg...]    更新/安装 SDK 包（默认 platform-tools）
+
+安装与启动
+  install-debug [serial] 编译并安装 debug APK（默认装到全部真机；可指定一台）
+  install-release [serial] 安装已有 release APK（需已构建）
+  uninstall [serial]     卸载 debug 应用（保留数据需手动备份）
+  clear [serial]         清除 debug 应用数据
+  launch [serial]        启动 debug 主界面
+  stop [serial]          强制停止应用
+
+调试
+  logcat [serial] [-c]   实时 logcat；-c 先清空
+  exported-logs [serial]  读取 debug 应用最近导出的 JSON 日志和安装信息到 build/device-logs/
+  screenshot [serial]    截图到 build/screenshot.png 并打开
+  screenrecord [serial] [秒]  录屏到 build/screen.mp4（默认 30s）
+  dumpsys [serial]       当前 Activity / 窗口摘要
+  input <serial> <tap|swipe|keyevent> <数字参数...>  操作设备界面
+  ui-dump [serial]       导出当前界面节点到 build/ui.xml
+  bugreport [serial]     导出 bugreport zip
+
+分析
+  apk-info <apk>         包名 / 版本 / 权限摘要
+  apk-sign <apk>         签名证书信息
+
+发布
+  signing-env            打印签名密码的 export 语句；用法：eval "$(./scripts/android signing-env)"
+
+测试
+  test [args...]         等价 ./scripts/run-instrumented-tests.sh
+  test-class <fqcn> [serial]  只跑一个插桩测试类
+
+HyperOS
+  appops-allow [serial]  允许 debug 包「后台弹出界面」(10021)
+  appops-ignore [serial] 恢复 debug 包「后台弹出界面」为 ignore
+
+示例
+  ./scripts/android doctor
+  ./scripts/android adb-pair 192.168.5.103:38615 795546
+  ./scripts/android adb-connect 192.168.5.103:42xxx
+  ./scripts/android install-debug
+  ./scripts/android logcat
+  ./scripts/android test-class com.par9uet.jm.network.AppHttpClientDoHDeviceTest
+USAGE
+}
+
+cmd_doctor() {
+  echo "SDK        : $SDK_ROOT"
+  echo "cmdline    : ${CMDLINE_BIN}"
+  echo "platform   : ${PLATFORM_TOOLS} ($( [ -x "$ADB" ] && "$ADB" version 2>/dev/null | head -1 || echo missing ))"
+  echo "build-tools: ${BUILD_TOOLS:-none}"
+  echo "JAVA_HOME  : ${JAVA_HOME:-unset}"
+  # doctor 是诊断入口：即使解析不到合格 JDK 也要把上面几行报完，所以这里容错。
+  require_gradle_jdk || true
+  echo "JAVA_HOME→ : ${JAVA_HOME:-unset}（assemble 必须是非 GraalVM 的 OpenJDK 21）"
+  echo "local.properties sdk.dir:"
+  grep '^sdk.dir=' local.properties 2>/dev/null || echo "  (missing)"
+  echo "设备："
+  device_table
+  if [ -x "$APKANALYZER" ]; then
+    echo "apkanalyzer: ok"
+  else
+    echo "apkanalyzer: missing"
+  fi
+}
+
+cmd_devices() {
+  device_table
+}
+
+cmd_adb_pair() {
+  local target="${1:-}"
+  local code="${2:-}"
+  [ -n "$target" ] || { echo "用法: ./scripts/android adb-pair <ip:pair_port> [pair_code]" >&2; exit 1; }
+  echo "==> adb pair $target"
+  if [ -n "$code" ]; then
+    "$ADB" pair "$target" "$code"
+  else
+    # 交互输入配对码（无线调试弹窗上显示的 6 位码）
+    "$ADB" pair "$target"
+  fi
+}
+
+cmd_adb_connect() {
+  local target="${1:-}"
+  [ -n "$target" ] || { echo "用法: ./scripts/android adb-connect <ip:connect_port>" >&2; exit 1; }
+  echo "==> adb connect $target"
+  # adb connect 失败时仍打印设备表，便于确认状态
+  "$ADB" connect "$target" || true
+  device_table
+}
+
+# 无线调试重连：已配对设备优先走系统 mDNS（_adb-tls-connect），比死记连接端口稳。
+# Clash TUN 开着时若仍失败，检查 Merge/Script 是否含 inet4-route-exclude-address（局域网旁路）。
+cmd_adb_reconnect() {
+  local target="${1:-}"
+  echo "==> adb mdns services（无线调试）"
+  "$ADB" mdns services 2>/dev/null || true
+  if [ -n "$target" ]; then
+    echo "==> adb connect $target"
+    "$ADB" connect "$target" || true
+  fi
+  # 让 adb 自己去解析/重连已授权的无线设备
+  "$ADB" reconnect offline 2>/dev/null || true
+  sleep 1
+  device_table
+}
+
+cmd_sdk_list() {
+  "$SDKMANAGER" --list_installed
+}
+
+cmd_sdk_update() {
+  local pkgs=("$@")
+  if [ ${#pkgs[@]} -eq 0 ]; then
+    pkgs=("platform-tools")
+  fi
+  yes | "$SDKMANAGER" "${pkgs[@]}"
+}
+
+# One worker per device. Failures stay in its log until all workers have finished.
+install_debug_target() {
+  local serial="$1" apk="$2" log_file="$3" start_ts rc=0
+  start_ts="$(_hr_now)"
+  if "$ADB" -s "$serial" install -r -t "$apk" >"$log_file" 2>&1; then
+    # Some vendor transports return zero while the package installer reports Failure.
+    if ! awk '
+      /^[[:space:]]*Success[[:space:]]*$/ { success = 1 }
+      /Failure[[:space:]]*\[/ { failure = 1 }
+      END { exit !(success && !failure) }
+    ' "$log_file"; then
+      rc=1
+    fi
+  else
+    rc=$?
+  fi
+  printf '%s\n' "$(( $(_hr_now) - start_ts ))" >"${log_file}.seconds"
+  return "$rc"
+}
+
+cmd_install_debug() {
+  local targets serial apk apk_name failed=0 count=0 index=0 elapsed frame=0 running started
+  local build_log="build/install-debug-build.log" install_log="build/install-debug-install.log" log_dir
+  local serials=() codenames=() pids=() results=()
+
+  targets="$(select_install_targets "${1:-}")" || return 1
+  # List targets once during detection; installation results still identify each device.
+  while IFS= read -r serial; do
+    [ -n "$serial" ] || continue
+    serials[$count]="$serial"
+    codenames[$count]="$(device_codename "$serial")"
+    count=$((count + 1))
+  done <<< "$targets"
+  echo "检测到 ${count} 台设备："
+  while [ "$index" -lt "$count" ]; do
+    printf '  %s — %s\n' "${serials[$index]}" "${codenames[$index]}"
+    index=$((index + 1))
+  done
+  require_gradle_jdk
+
+  if ! run_with_progress "正在构建" "$build_log" \
+      ./gradlew $GRADLE_FLAGS assembleDebug --console=plain; then
+    return 1
+  fi
+  echo "构建完成，耗时 ${LAST_DURATION_SEC} 秒"
+
+  apk="$(latest_apk app/build/outputs/apk/debug)"
+  [ -n "$apk" ] || { echo "[ERROR] debug APK not found under app/build/outputs/apk/debug" >&2; return 1; }
+  apk_name="$(basename "$apk")"
+  log_dir="$(mktemp -d build/install-debug-install.XXXXXX)"
+
+  # Dispatch every install without waiting for a device.
+  echo "正在并发安装到 ${count} 台设备"
+  index=0
+  while [ "$index" -lt "$count" ]; do
+    install_debug_target "${serials[$index]}" "$apk" "$log_dir/$index.log" &
+    pids[$index]=$!
+    index=$((index + 1))
+  done
+
+  if [ -t 1 ]; then
+    started="$(_hr_now)"
+    while :; do
+      running=0
+      index=0
+      while [ "$index" -lt "$count" ]; do
+        if kill -0 "${pids[$index]}" 2>/dev/null; then running=$((running + 1)); fi
+        index=$((index + 1))
+      done
+      [ "$running" -gt 0 ] || break
+      printf '\r正在并发安装 %s %s/%s 已完成 %2ds' "$(progress_bar "$frame")" "$((count - running))" "$count" "$(( $(_hr_now) - started ))"
+      frame=$((frame + 1))
+      sleep 0.12
+    done
+    printf '\r\033[K'
+  fi
+
+  # Reap all workers first. No failed device may stop or pre-empt another installation.
+  index=0
+  while [ "$index" -lt "$count" ]; do
+    if wait "${pids[$index]}"; then
+      results[$index]=0
+    else
+      results[$index]=$?
+      failed=$((failed + 1))
+    fi
+    index=$((index + 1))
+  done
+
+  : >"$install_log"
+  index=0
+  while [ "$index" -lt "$count" ]; do
+    printf '=== %s (%s) ===\n' "${codenames[$index]}" "${serials[$index]}" >>"$install_log"
+    cat "$log_dir/$index.log" >>"$install_log"
+    elapsed="$(cat "$log_dir/$index.log.seconds" 2>/dev/null || echo '?')"
+    if [ "${results[$index]}" -eq 0 ]; then
+      echo "${apk_name} 已经安装到 ${codenames[$index]}，安装耗时 ${elapsed}秒。"
+    else
+      echo "[ERROR] install failed on ${codenames[$index]} (${serials[$index]}), exit ${results[$index]}. Log: $log_dir/$index.log" >&2
+      tail -n 40 "$log_dir/$index.log" >&2
+    fi
+    index=$((index + 1))
+  done
+  if [ "$failed" -ne 0 ]; then
+    echo "[ERROR] install-debug finished: ${failed}/${count} devices failed; all installations have completed" >&2
+    return 1
+  fi
+}
+
+cmd_install_release() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  local apk
+  apk="$(latest_apk app/build/outputs/apk/release)"
+  [ -n "$apk" ] || { echo "未找到 release APK，请先 assembleRelease" >&2; exit 1; }
+  "$ADB" -s "$serial" install -r "$apk"
+}
+
+cmd_uninstall() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" uninstall "$DEBUG_APPLICATION_ID" || true
+}
+
+cmd_clear() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" shell pm clear "$DEBUG_APPLICATION_ID"
+}
+
+cmd_launch() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" shell monkey -p "$DEBUG_APPLICATION_ID" -c android.intent.category.LAUNCHER 1 >/dev/null
+}
+
+cmd_stop() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" shell am force-stop "$DEBUG_APPLICATION_ID"
+}
+
+cmd_logcat() {
+  local serial clear=0
+  serial="$(select_device "${1:-}")" || exit 1
+  shift || true
+  if [ "${1:-}" = "-c" ]; then
+    clear=1
+    shift || true
+  fi
+  if [ "$clear" -eq 1 ]; then
+    "$ADB" -s "$serial" logcat -c
+  fi
+  "$ADB" -s "$serial" logcat "$@"
+}
+
+cmd_exported_logs() {
+  local serial destination listing filename
+  serial="$(select_device "${1:-}")" || return 1
+  destination="$PROJECT_DIR/build/device-logs/$(date +%Y%m%d-%H%M%S)"
+  mkdir -p "$destination"
+  "$ADB" -s "$serial" shell dumpsys package "$DEBUG_APPLICATION_ID" |
+    grep -E 'versionCode=|versionName=|firstInstallTime=|lastUpdateTime=' > "$destination/install.txt"
+  listing="$("$ADB" -s "$serial" shell run-as "$DEBUG_APPLICATION_ID" ls files/logs)" || return 1
+  while IFS= read -r filename; do
+    filename="${filename%$'\r'}"
+    [[ "$filename" =~ ^kujira-log-[0-9]{8}-[0-9]{6}\.json$ ]] || continue
+    "$ADB" -s "$serial" exec-out run-as "$DEBUG_APPLICATION_ID" cat "files/logs/$filename" > "$destination/$filename" || return 1
+    printf '%s\n' "$destination/$filename"
+  done <<< "$listing"
+  cat "$destination/install.txt"
+}
+
+cmd_input() {
+  local serial action argument
+  serial="$(select_device "${1:-}")"
+  shift
+  action="${1:-}"
+  shift || true
+  case "$action" in
+    tap) [ "$#" -eq 2 ] || return 1 ;;
+    swipe) [ "$#" -eq 4 ] || [ "$#" -eq 5 ] || return 1 ;;
+    keyevent) [ "$#" -ge 1 ] || return 1 ;;
+    *) echo "仅支持 tap / swipe / keyevent" >&2; return 1 ;;
+  esac
+  for argument in "$@"; do
+    [[ "$argument" =~ ^[0-9]+$ ]] || return 1
+  done
+  "$ADB" -s "$serial" shell input "$action" "$@"
+}
+
+cmd_ui_dump() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  mkdir -p build
+  "$ADB" -s "$serial" shell uiautomator dump /data/local/tmp/kujira-ui.xml >/dev/null
+  "$ADB" -s "$serial" pull /data/local/tmp/kujira-ui.xml build/ui.xml >/dev/null
+}
+
+cmd_screenshot() {
+  local serial out
+  serial="$(select_device "${1:-}")"
+  mkdir -p build
+  out="build/screenshot.png"
+  "$ADB" -s "$serial" exec-out screencap -p > "$out"
+  echo "已保存 $out"
+  command -v open >/dev/null 2>&1 && open "$out" || true
+}
+
+cmd_screenrecord() {
+  local serial seconds="${2:-30}" out remote
+  serial="$(select_device "${1:-}")"
+  mkdir -p build
+  out="build/screen.mp4"
+  remote="/sdcard/kujira-manga-screenrecord.mp4"
+  echo "==> 录屏 ${seconds}s（Ctrl+C 可提前结束）"
+  "$ADB" -s "$serial" shell screenrecord --time-limit "$seconds" "$remote" || true
+  "$ADB" -s "$serial" pull "$remote" "$out"
+  "$ADB" -s "$serial" shell rm -f "$remote"
+  echo "已保存 $out"
+}
+
+cmd_dumpsys() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" shell dumpsys activity activities | sed -n '1,80p'
+  echo "----"
+  "$ADB" -s "$serial" shell dumpsys window | rg -n 'mCurrentFocus|mFocusedApp' || true
+}
+
+cmd_bugreport() {
+  local serial out
+  serial="$(select_device "${1:-}")"
+  mkdir -p build
+  out="build/bugreport.zip"
+  echo "==> 生成 bugreport（可能较慢）"
+  "$ADB" -s "$serial" bugreport "$out"
+  echo "已保存 $out"
+}
+
+cmd_apk_info() {
+  local apk="${1:-}"
+  [ -n "$apk" ] && [ -f "$apk" ] || { echo "用法: apk-info <apk>" >&2; exit 1; }
+  if [ -n "$AAPT" ] && [ -x "$AAPT" ]; then
+    "$AAPT" dump badging "$apk" | sed -n '1,20p'
+  elif [ -x "$APKANALYZER" ]; then
+    "$APKANALYZER" manifest print "$apk" | sed -n '1,40p'
+  else
+    echo "缺少 aapt/apkanalyzer" >&2
+    exit 1
+  fi
+}
+
+cmd_apk_sign() {
+  local apk="${1:-}"
+  [ -n "$apk" ] && [ -f "$apk" ] || { echo "用法: apk-sign <apk>" >&2; exit 1; }
+  if [ -x "$APKSIGNER" ]; then
+    "$APKSIGNER" verify --print-certs "$apk"
+  else
+    echo "缺少 apksigner" >&2
+    exit 1
+  fi
+}
+
+cmd_signing_env() {
+  local password
+  if ! password="$(security find-generic-password -s "$KEYCHAIN_SIGNING_ITEM" -a "$KEYCHAIN_ACCOUNT" -w 2>/dev/null)"; then
+    echo "读取钥匙串条目 '$KEYCHAIN_SIGNING_ITEM' 失败。" >&2
+    echo "先确认条目存在：security find-generic-password -s $KEYCHAIN_SIGNING_ITEM" >&2
+    return 1
+  fi
+  printf 'export HITONSEE_RELEASE_STORE_PASSWORD=%q\n' "$password"
+  printf 'export HITONSEE_RELEASE_KEY_PASSWORD=%q\n' "$password"
+}
+
+cmd_test() {
+  exec ./scripts/run-instrumented-tests.sh "$@"
+}
+
+cmd_test_class() {
+  local class="${1:-}"
+  local serial="${2:-}"
+  [ -n "$class" ] || { echo "用法: test-class <完整类名> [serial]" >&2; exit 1; }
+  if [ -n "$serial" ]; then
+    exec ./scripts/run-instrumented-tests.sh -c "$class" "$serial"
+  else
+    exec ./scripts/run-instrumented-tests.sh -c "$class"
+  fi
+}
+
+cmd_appops_allow() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" shell appops set --user 0 "$DEBUG_APPLICATION_ID" 10021 allow
+  "$ADB" -s "$serial" shell appops set --user 0 "$TEST_PACKAGE" 10021 allow
+  "$ADB" -s "$serial" shell appops get "$DEBUG_APPLICATION_ID" | grep 10021 || true
+}
+
+cmd_appops_ignore() {
+  local serial
+  serial="$(select_device "${1:-}")"
+  "$ADB" -s "$serial" shell appops set --user 0 "$DEBUG_APPLICATION_ID" 10021 ignore
+  "$ADB" -s "$serial" shell appops set --user 0 "$TEST_PACKAGE" 10021 ignore
+  "$ADB" -s "$serial" shell appops get "$DEBUG_APPLICATION_ID" | grep 10021 || true
+}
+
+main() {
+  local cmd="${1:-}"
+  shift || true
+  case "$cmd" in
+    ""|-h|--help|help) usage ;;
+    doctor) cmd_doctor "$@" ;;
+    devices) cmd_devices "$@" ;;
+    adb-pair) cmd_adb_pair "$@" ;;
+    adb-connect) cmd_adb_connect "$@" ;;
+    adb-reconnect) cmd_adb_reconnect "$@" ;;
+    sdk-list) cmd_sdk_list "$@" ;;
+    sdk-update) cmd_sdk_update "$@" ;;
+    install-debug) cmd_install_debug "$@" ;;
+    install-release) cmd_install_release "$@" ;;
+    uninstall) cmd_uninstall "$@" ;;
+    clear) cmd_clear "$@" ;;
+    launch) cmd_launch "$@" ;;
+    stop) cmd_stop "$@" ;;
+    logcat) cmd_logcat "$@" ;;
+    exported-logs) cmd_exported_logs "$@" ;;
+    screenshot) cmd_screenshot "$@" ;;
+    screenrecord) cmd_screenrecord "$@" ;;
+    dumpsys) cmd_dumpsys "$@" ;;
+    input) cmd_input "$@" ;;
+    ui-dump) cmd_ui_dump "$@" ;;
+    bugreport) cmd_bugreport "$@" ;;
+    apk-info) cmd_apk_info "$@" ;;
+    apk-sign) cmd_apk_sign "$@" ;;
+    signing-env) cmd_signing_env "$@" ;;
+    test) cmd_test "$@" ;;
+    test-class) cmd_test_class "$@" ;;
+    appops-allow) cmd_appops_allow "$@" ;;
+    appops-ignore) cmd_appops_ignore "$@" ;;
+    *)
+      echo "未知命令: $cmd" >&2
+      usage >&2
+      exit 1
+      ;;
+  esac
+}
+
+main "$@"

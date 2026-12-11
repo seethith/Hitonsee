@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">Hitonsee</string>
+    <string name="launcher_disguise_default">Hitonsee</string>
+    <string name="launcher_disguise_system_tools">系统工具</string>
+    <string name="launcher_disguise_gallery">相册</string>
+    <string name="launcher_disguise_calculator">计算器</string>
+    <string name="launcher_disguise_calendar">日历</string>
+    <string name="launcher_disguise_notes">笔记</string>
+</resources>

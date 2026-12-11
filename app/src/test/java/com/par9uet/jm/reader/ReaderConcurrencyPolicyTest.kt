@@ -1,0 +1,29 @@
+package com.par9uet.jm.reader
+
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * 解码并发只由硬件能力决定：低内存设备 1，其余设备 2。
+ * 用户可调的「图片内存优化 / 并发解码数」设置已移除。
+ */
+class ReaderConcurrencyPolicyTest {
+
+    @Test
+    fun midMemoryDeviceUsesTwoAndFlagshipUsesThree() {
+        assertEquals(2, ReaderConcurrencyPolicy.imageWorkConcurrency(false, 384))
+        assertEquals(3, ReaderConcurrencyPolicy.imageWorkConcurrency(false, 512))
+    }
+
+    @Test
+    fun lowRamDeviceStaysAtOne() {
+        assertEquals(1, ReaderConcurrencyPolicy.imageWorkConcurrency(true, 256))
+    }
+
+    @Test
+    fun smallMemoryClassClampedLikeLowRam() {
+        // memoryClass < 384 与 lowRam 同样视为低内存。
+        assertEquals(1, ReaderConcurrencyPolicy.imageWorkConcurrency(false, 256))
+    }
+
+}

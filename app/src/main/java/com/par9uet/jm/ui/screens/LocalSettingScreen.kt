@@ -1,0 +1,732 @@
+package com.par9uet.jm.ui.screens
+
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Api
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Bookmarks
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Fingerprint
+import androidx.compose.material.icons.rounded.TabletMac
+import androidx.compose.material.icons.rounded.Dns
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Navigation
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SystemUpdate
+import androidx.compose.material.icons.rounded.Translate
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Lock
+import com.par9uet.jm.ui.components.MotionCard as Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.ListItemDefaults
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import com.par9uet.jm.ui.components.MotionTextButton as TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.par9uet.jm.data.models.APP_LANGUAGE_SIMPLIFIED
+import com.par9uet.jm.data.models.APP_LANGUAGE_TRADITIONAL
+import com.par9uet.jm.data.models.AVAILABLE_APIS
+import com.par9uet.jm.data.models.AVAILABLE_APP_LANGUAGES
+import com.par9uet.jm.data.models.LauncherDisguise
+import com.par9uet.jm.ui.navigation.LocalMainNavController
+import com.par9uet.jm.ui.viewModel.SettingsUiState
+import com.par9uet.jm.ui.components.DiscreteSettingSlider
+import com.par9uet.jm.ui.components.CommonScaffold
+import com.par9uet.jm.ui.components.SelectDialog
+import kotlinx.coroutines.launch
+import com.par9uet.jm.ui.components.SelectOption
+import com.par9uet.jm.ui.glass.GlassModal
+
+private sealed class SettingType {
+    object Api : SettingType()
+    object LauncherDisguise : SettingType()
+    object AllGridColumns : SettingType()
+    object AppLanguage : SettingType()
+}
+
+private val appLanguageTextMap = mapOf(
+    APP_LANGUAGE_SIMPLIFIED to "简体中文",
+    APP_LANGUAGE_TRADITIONAL to "繁體中文",
+)
+
+private fun gridColumnsText(columns: Int): String =
+    if (columns == 0) "\u81ea\u9002\u5e94" else "$columns \u5217"
+
+internal const val SETTINGS_PAGE_HORIZONTAL_PADDING_DP = 16
+private val settingsPageHorizontalPadding = SETTINGS_PAGE_HORIZONTAL_PADDING_DP.dp
+
+internal fun settingsDialogWidth(screenWidth: Dp): Dp =
+    (screenWidth - settingsPageHorizontalPadding * 2).coerceAtLeast(1.dp)
+
+@Composable
+internal fun Modifier.settingsDialogWidth(): Modifier {
+    val density = LocalDensity.current
+    val pageWidth = with(density) { LocalWindowInfo.current.containerSize.width.toDp() }
+    return width(settingsDialogWidth(pageWidth))
+}
+
+@Composable
+fun LocalSettingScreen(
+    settingsViewModel: com.par9uet.jm.ui.viewModel.SettingsViewModel = org.koin.compose.viewmodel.koinViewModel(),
+    cachePathViewModel: com.par9uet.jm.ui.viewModel.CachePathViewModel = org.koin.compose.viewmodel.koinViewModel(),
+) {
+    val context = LocalContext.current
+    val mainNavController = LocalMainNavController.current
+    val ui by settingsViewModel.uiState.collectAsState()
+    val cachePath by cachePathViewModel.state.collectAsState()
+    var showCachePathDialog by remember { mutableStateOf(false) }
+    val cacheFolderLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        cachePathViewModel.selectDirectory(it)
+    }
+    val favoriteSyncState by settingsViewModel.favoriteSyncState.collectAsState()
+    var settingType by remember { mutableStateOf<SettingType>(SettingType.Api) }
+    var isOpenSettingSelectDialog by remember { mutableStateOf(false) }
+    var showExitLocalModeConfirm by remember { mutableStateOf(false) }
+    var showLocalModeHelp by remember { mutableStateOf(false) }
+    var showForceRefreshConfirm by remember { mutableStateOf(false) }
+    val isLocalMode by settingsViewModel.isLocalMode.collectAsState()
+    val localModeExitStage by settingsViewModel.localModeExitStage.collectAsState()
+    val localModeExitFailed by settingsViewModel.localModeExitFailed.collectAsState()
+    val isSyncingLocalFavorites by settingsViewModel.isSyncingLocalFavorites.collectAsState()
+
+    fun openSetting(type: SettingType) {
+        settingType = type
+        isOpenSettingSelectDialog = true
+    }
+
+    CommonScaffold(
+        title = "\u8bbe\u7f6e",
+        overlayContent = {
+            SettingSelectDialogContent(
+                visible = isOpenSettingSelectDialog,
+                settingType = settingType,
+                ui = ui,
+                settingsViewModel = settingsViewModel,
+                onDismiss = { isOpenSettingSelectDialog = false }
+            )
+            com.par9uet.jm.ui.glass.GlassConfirmDialog(
+                visible = showForceRefreshConfirm,
+                title = "强制刷新收藏夹",
+                message = "如果您认为收藏夹内容存在异常，可以执行此流程，这将会强制让收藏夹和远端对齐，本地的尚未同步的收藏漫画可能丢失。使用此功能将关闭本地收藏模式。",
+                confirmText = "执行",
+                dismissText = "取消",
+                onConfirm = {
+                    showForceRefreshConfirm = false
+                    settingsViewModel.requestFavoriteForceRefresh()
+                },
+                onDismiss = { showForceRefreshConfirm = false },
+                surfaceId = "force-refresh-favorites-confirm",
+            )
+            LocalModeHelpDialog(
+                visible = showLocalModeHelp,
+                onConfirm = {
+                    showLocalModeHelp = false
+                    settingsViewModel.enterLocalMode()
+                },
+                onDismiss = { showLocalModeHelp = false },
+            )
+            com.par9uet.jm.ui.glass.GlassConfirmDialog(
+                visible = showExitLocalModeConfirm,
+                title = "切换到网络模式",
+                message = "将结束本地收藏模式，重新登录并同步本地收藏。同步期间可退出设置或将应用放到后台，但暂时不能修改收藏夹；完成后才切换到网络模式。本地收藏模式期间的历史观看会被远端覆盖。",
+                confirmText = "开始同步",
+                onConfirm = {
+                    showExitLocalModeConfirm = false
+                    settingsViewModel.requestLocalModeExit()
+                },
+                onDismiss = { showExitLocalModeConfirm = false },
+                surfaceId = "exit-local-mode-confirm",
+            )
+            LaunchedEffect(localModeExitFailed) {
+                if (localModeExitFailed) showExitLocalModeConfirm = false
+            }
+            GlassModal(
+                visible = showCachePathDialog,
+                onDismissRequest = { showCachePathDialog = false },
+                modifier = Modifier.settingsDialogWidth(),
+                surfaceId = "download-dir-dialog",
+            ) {
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("下载目录", style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        "自定义下载目录在部分手机上可能导致漫画被系统识别为照片，从而出现在相册中",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    Text("选择新位置后会迁移已下载的漫画。迁移完成前继续使用原目录，可切换到后台并通过通知查看进度。")
+                    if (cachePath.active) {
+                        LinearProgressIndicator(progress = { cachePath.progress / 100f }, modifier = Modifier.fillMaxWidth())
+                    }
+                    if (cachePath.message.isNotBlank()) Text(cachePath.message)
+                    TextButton(enabled = !cachePath.active, onClick = {
+                        cacheFolderLauncher.launch(null)
+                    }) { Text("自定义目录") }
+                    TextButton(enabled = !cachePath.active, onClick = cachePathViewModel::useDefaultDirectory) {
+                        Text("默认目录")
+                    }
+                    TextButton(onClick = { showCachePathDialog = false }) {
+                        Text(if (cachePath.active) "后台运行" else "关闭")
+                    }
+                }
+            }
+        },
+    ) { topContentPadding, bottomContentPadding ->
+        LazyColumn(
+            state = com.par9uet.jm.ui.interaction.rememberRestoringListState(
+                com.par9uet.jm.ui.models.ListPositionKeyLocalSettings,
+            ),
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(
+                start = settingsPageHorizontalPadding,
+                end = settingsPageHorizontalPadding,
+                top = topContentPadding + 16.dp,
+                bottom = bottomContentPadding + 16.dp,
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            item {
+                SettingsSection(title = "\u663e\u793a") {
+                    SettingsNavigationRow(
+                        icon = Icons.Rounded.Palette,
+                        title = "\u8c03\u8272\u677f",
+                        value = when (ui.colorPalette.presetId) {
+                            "custom" -> "\u81ea\u5b9a\u4e49"
+                            "monet" -> "\u81ea\u52a8\u53d6\u8272"
+                            else -> "\u9884\u8bbe\u65b9\u6848"
+                        }
+                    ) {
+                        mainNavController.navigate("colorPalette")
+                    }
+                    SettingsNavigationRow(Icons.Rounded.Image, "\u56fe\u6807\u4f2a\u88c5", LauncherDisguise.fromId(ui.launcherDisguiseId).label) {
+                        openSetting(SettingType.LauncherDisguise)
+                    }
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.TabletMac,
+                        title = "\u5e73\u677f\u6a21\u5f0f",
+                        value = ui.tabletLayoutEnabled == true,
+                        onCheckedChange = settingsViewModel::setTabletLayoutEnabled
+                    )
+                    // null = 未显式设置：跟随平板布局开关（平板默认隐藏，手机默认显示）。
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.Navigation,
+                        title = "隐藏导航按钮",
+                        value = ui.hideNavigationButtons ?: (ui.tabletLayoutEnabled == true),
+                        valueText = "隐藏底部导航栏，改用左右滑动切换页面",
+                        valueMaxLines = 2,
+                        onCheckedChange = settingsViewModel::setHideNavigationButtons
+                    )
+                    SettingsNavigationRow(
+                        Icons.Rounded.GridView,
+                        "\u7f51\u683c\u5217\u6570",
+                        "\u9996\u9875 ${gridColumnsText(ui.gridColumns.home)} \u00b7 \u6536\u85cf ${gridColumnsText(ui.gridColumns.collect)} \u00b7 \u7f13\u5b58 ${gridColumnsText(ui.gridColumns.download)} \u00b7 \u5386\u53f2 ${gridColumnsText(ui.gridColumns.history)} \u00b7 \u641c\u7d22 ${gridColumnsText(ui.gridColumns.search)} \u00b7 \u76f8\u5173 ${gridColumnsText(ui.gridColumns.related)}"
+                    ) {
+                        openSetting(SettingType.AllGridColumns)
+                    }
+                    SettingsNavigationRow(
+                        Icons.Rounded.Translate,
+                        "内容语言",
+                        appLanguageTextMap[ui.appLanguage].orEmpty()
+                    ) {
+                        openSetting(SettingType.AppLanguage)
+                    }
+                }
+            }
+            item {
+                SettingsSection(title = "\u9690\u79c1") {
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.Fingerprint,
+                        title = "\u5e94\u7528\u9501",
+                        value = ui.appLockEnabled,
+                        valueText = if (ui.appLockEnabled) {
+                            "已启用 · 系统指纹 / 面容解锁"
+                        } else {
+                            "使用系统指纹、面容或锁屏密码保护"
+                        },
+                        valueMaxLines = 2,
+                        onCheckedChange = { target ->
+                            if (!com.par9uet.jm.security.BiometricAuthHelper.canAuthenticate(context)) {
+                                Toast.makeText(
+                                    context,
+                                    com.par9uet.jm.security.BiometricAuthHelper.unavailableReason(context),
+                                    Toast.LENGTH_LONG,
+                                ).show()
+                                return@SettingsSwitchRow
+                            }
+                            com.par9uet.jm.security.BiometricAuthHelper.authenticate(
+                                context = context,
+                                title = if (target) "开启应用锁" else "关闭应用锁",
+                                subtitle = "验证系统指纹、面容或锁屏密码以确认操作",
+                                onSuccess = { settingsViewModel.setBiometricAppLockEnabled(target) },
+                                onError = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() },
+                            )
+                        },
+                    )
+                    SettingsNavigationRow(
+                        Icons.Rounded.Download,
+                        "下载目录",
+                        if (cachePath.active) "正在迁移 · ${cachePath.progress}%"
+                        else if (cachePath.treeUri.isBlank()) "默认目录" else "自定义目录",
+                    ) {
+                        showCachePathDialog = true
+                    }
+                }
+            }
+            item {
+                SettingsSection(title = "\u8fde\u63a5") {
+                    SettingsSwitchRow(
+                        icon = Icons.Rounded.CloudOff,
+                        title = "本地收藏模式",
+                        value = isLocalMode,
+                        enabled = !isSyncingLocalFavorites,
+                        valueText = if (isSyncingLocalFavorites) {
+                            localModeExitStage ?: "正在准备同步"
+                        } else "收藏更改暂存在本机，退出模式时尝试同步",
+                        valueMaxLines = 2,
+                        onCheckedChange = { enabled ->
+                            if (isSyncingLocalFavorites) return@SettingsSwitchRow
+                            if (!enabled) {
+                                showExitLocalModeConfirm = true
+                            } else {
+                                showLocalModeHelp = true
+                            }
+                        }
+                    )
+                    SettingsNavigationRow(
+                        Icons.Rounded.Api,
+                        "网络推荐节点",
+                        ui.apiEndpoint
+                    ) {
+                        openSetting(SettingType.Api)
+                    }
+                    SettingsNavigationRow(
+                        Icons.Rounded.Dns,
+                        "网络诊断与 DoH",
+                        if (ui.doh.enabled) {
+                            if (ui.doh.enabled && ui.doh.autoStart) {
+                                val serverName = com.par9uet.jm.network.resolveDohServer(
+                                    ui.doh.serverId,
+                                    ui.doh.customServerName,
+                                    ui.doh.customServerUrl,
+                                ).name
+                                "已启用 · $serverName"
+                            } else {
+                                "已开启（未自启）"
+                            }
+                        } else {
+                            "已关闭"
+                        }
+                    ) {
+                        mainNavController.navigate("dohSetting")
+                    }
+                    SettingsNavigationRow(
+                        Icons.Rounded.CloudSync,
+                        "\u5f3a\u5236\u5237\u65b0\u6536\u85cf\u5939",
+                        if (favoriteSyncState.isSyncing && favoriteSyncState.isForceRefresh) {
+                            "\u6b63\u5728\u91cd\u5efa${favoriteSyncState.phase.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""} " +
+                                "${favoriteSyncState.completed}/${favoriteSyncState.total}"
+                        } else {
+                            "\u91cd\u65b0\u83b7\u53d6\u6536\u85cf\u53ca\u5b8c\u6574\u5143\u6570\u636e"
+                        }
+                    ) {
+                        if (!favoriteSyncState.isSyncing && !isSyncingLocalFavorites) {
+                            showForceRefreshConfirm = true
+                        }
+                    }
+                }
+            }
+            item {
+                SettingsSection(title = "\u5176\u4ed6") {
+                    SettingsNavigationRow(Icons.Rounded.BugReport, "\u67e5\u770b\u65e5\u5fd7", "\u8c03\u8bd5\u548c\u9519\u8bef\u4fe1\u606f") {
+                        mainNavController.navigate("logViewer")
+                    }
+                    // Deprecated：备份控制入口已隐藏，旧备份页面及兼容代码暂时保留。
+                    SettingsNavigationRow(Icons.Rounded.SystemUpdate, "\u68c0\u67e5\u66f4\u65b0", "\u67e5\u770b GitHub Release \u6700\u65b0\u7248\u672c") {
+                        mainNavController.navigate("checkUpdate")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingSelectDialogContent(
+    visible: Boolean,
+    settingType: SettingType,
+    ui: SettingsUiState,
+    settingsViewModel: com.par9uet.jm.ui.viewModel.SettingsViewModel,
+    onDismiss: () -> Unit
+) {
+    // 网格列数使用滑块设置，不走选项列表
+    if (settingType is SettingType.AllGridColumns) {
+        AllGridColumnSliderDialog(
+            visible = visible,
+            homeColumns = ui.gridColumns.home,
+            collectColumns = ui.gridColumns.collect,
+            downloadColumns = ui.gridColumns.download,
+            historyColumns = ui.gridColumns.history,
+            searchColumns = ui.gridColumns.search,
+            onConfirm = { home, collect, download, history, search ->
+                settingsViewModel.applyGridColumns(home, collect, download, history, search)
+                onDismiss()
+            },
+            onDismiss = onDismiss,
+            relatedColumns = ui.gridColumns.related,
+            onConfirmWithRelated = { home, collect, download, history, search, related ->
+                settingsViewModel.applyGridColumns(home, collect, download, history, search, related)
+                onDismiss()
+            },
+        )
+        return
+    }
+    // 图标伪装使用可视化图标预览 + 自定义桌面快捷方式弹窗
+    if (settingType is SettingType.LauncherDisguise) {
+        LauncherDisguiseDialog(
+            visible = visible,
+            selectedId = LauncherDisguise.fromId(ui.launcherDisguiseId).id,
+            onSelectDisguise = settingsViewModel::selectLauncherDisguise,
+            onDismiss = onDismiss,
+        )
+        return
+    }
+    val apiSelectOptionList by remember(AVAILABLE_APIS) {
+        derivedStateOf { AVAILABLE_APIS.map { SelectOption(it.removePrefix("https://"), it) } }
+    }
+    val appLanguageOptionList by remember {
+        derivedStateOf {
+            AVAILABLE_APP_LANGUAGES.map { SelectOption(appLanguageTextMap[it].orEmpty(), it) }
+        }
+    }
+    SelectDialog(
+        visible = visible,
+        title = settingTitle(settingType),
+        value = settingValue(settingType, ui),
+        modifier = Modifier.settingsDialogWidth(),
+        selectOptionList = when (settingType) {
+            is SettingType.Api -> apiSelectOptionList
+            is SettingType.AppLanguage -> appLanguageOptionList
+            is SettingType.LauncherDisguise,
+            is SettingType.AllGridColumns -> emptyList()
+        },
+        onSelect = {
+            when (settingType) {
+                is SettingType.Api -> settingsViewModel.selectApi(it)
+                is SettingType.AppLanguage -> settingsViewModel.selectAppLanguage(it)
+                is SettingType.LauncherDisguise,
+                is SettingType.AllGridColumns -> Unit
+            }
+            onDismiss()
+        },
+        onDismissRequest = onDismiss
+    )
+}
+
+@Composable
+internal fun AllGridColumnSliderDialog(
+    visible: Boolean,
+    homeColumns: Int,
+    collectColumns: Int,
+    downloadColumns: Int,
+    historyColumns: Int,
+    searchColumns: Int,
+    onConfirm: (Int, Int, Int, Int, Int) -> Unit,
+    onDismiss: () -> Unit,
+    relatedColumns: Int = 0,
+    onConfirmWithRelated: ((Int, Int, Int, Int, Int, Int) -> Unit)? = null,
+) {
+    val columnValues = (0..6).toList()
+    fun columnValue(value: Int) = value.coerceIn(0, 6).toFloat()
+    var home by remember { mutableFloatStateOf(columnValue(homeColumns)) }
+    var collect by remember { mutableFloatStateOf(columnValue(collectColumns)) }
+    var download by remember { mutableFloatStateOf(columnValue(downloadColumns)) }
+    var history by remember { mutableFloatStateOf(columnValue(historyColumns)) }
+    var search by remember { mutableFloatStateOf(columnValue(searchColumns)) }
+    var related by remember { mutableFloatStateOf(columnValue(relatedColumns)) }
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            home = columnValue(homeColumns)
+            collect = columnValue(collectColumns)
+            download = columnValue(downloadColumns)
+            history = columnValue(historyColumns)
+            search = columnValue(searchColumns)
+            related = columnValue(relatedColumns)
+        }
+    }
+
+    @Composable
+    fun SliderRow(
+        icon: ImageVector,
+        label: String,
+        value: Float,
+        onChange: (Float) -> Unit,
+    ) {
+        Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(icon, contentDescription = null, modifier = Modifier.size(20.dp),
+                        tint = MaterialTheme.colorScheme.primary)
+                    Text(label, style = MaterialTheme.typography.bodyLarge)
+                }
+                Text(
+                    text = if (value <= 0f) "自适应" else "${value.toInt()} 列",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            DiscreteSettingSlider(
+                labels = listOf("自适应", "1", "2", "3", "4", "5", "6"),
+                selectedIndex = columnValues.indexOf(value.toInt()).coerceAtLeast(0),
+                onSelected = { onChange(columnValues[it].toFloat()) },
+                description = "${label}网格列数",
+            )
+        }
+    }
+
+    val density = LocalDensity.current
+    val screenHeight = with(density) { LocalWindowInfo.current.containerSize.height.toDp() }
+    // Native backdrops sit below the sharp toolbar overlay. Keep the modal clear of that chrome.
+    val topChrome = with(density) { WindowInsets.statusBars.getTop(this).toDp() } +
+        com.par9uet.jm.ui.glass.AppGlassTopBarDefaults.ContentHeight + 16.dp
+    val maxHeight = minOf(screenHeight * 0.85f, (screenHeight - topChrome * 2).coerceAtLeast(1.dp))
+    GlassModal(
+        visible = visible,
+        onDismissRequest = onDismiss,
+        surfaceId = "settings-grid-columns-glass-modal",
+        modifier = Modifier.settingsDialogWidth().testTag("grid-columns-dialog"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(max = maxHeight)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Text("网格列数", style = MaterialTheme.typography.titleLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    "拖动滑块设置各页面每行显示的漫画数量，0 = 自适应\n如果启用了较高的列数可能导致设备卡顿。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                SliderRow(Icons.Rounded.Home, "首页", home) { home = it }
+                SliderRow(Icons.Rounded.Bookmarks, "收藏夹", collect) { collect = it }
+                SliderRow(Icons.Rounded.Download, "下载中心", download) { download = it }
+                SliderRow(Icons.Rounded.History, "历史记录", history) { history = it }
+                SliderRow(Icons.Rounded.Search, "搜索", search) { search = it }
+                SliderRow(Icons.Rounded.AutoAwesome, "相关推荐", related) { related = it }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                TextButton(onClick = onDismiss) { Text("取消") }
+                TextButton(onClick = {
+                    val confirm6 = onConfirmWithRelated
+                    if (confirm6 != null) {
+                        confirm6(home.toInt(), collect.toInt(), download.toInt(), history.toInt(), search.toInt(), related.toInt())
+                    } else {
+                        onConfirm(home.toInt(), collect.toInt(), download.toInt(), history.toInt(), search.toInt())
+                    }
+                }) { Text("确定") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            text = title,
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.primary
+        )
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(12.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+            elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
+        ) {
+            Column(content = content)
+        }
+    }
+}
+
+@Composable
+internal fun SettingsNavigationRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    onClick: () -> Unit
+) {
+    SettingsBaseRow(
+        icon = icon,
+        title = title,
+        value = value,
+        onClick = onClick,
+        trailingContent = {
+            Icon(
+                imageVector = Icons.Rounded.ChevronRight,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    )
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    icon: ImageVector,
+    title: String,
+    value: Boolean,
+    enabled: Boolean = true,
+    valueText: String? = null,
+    valueMaxLines: Int = 1,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    SettingsBaseRow(
+        icon = icon,
+        title = title,
+        value = valueText ?: if (value) "\u5f00\u542f" else "\u5173\u95ed",
+        valueMaxLines = valueMaxLines,
+        onClick = { if (enabled) onCheckedChange(!value) },
+        trailingContent = {
+            Switch(
+                checked = value,
+                enabled = enabled,
+                onCheckedChange = onCheckedChange
+            )
+        }
+    )
+}
+
+@Composable
+private fun SettingsBaseRow(
+    icon: ImageVector,
+    title: String,
+    value: String,
+    onClick: () -> Unit,
+    valueMaxLines: Int = 1,
+    trailingContent: @Composable () -> Unit
+) {
+    ListItem(
+        modifier = Modifier.clickable(onClick = onClick),
+        leadingContent = {
+            Surface(
+                modifier = Modifier.size(40.dp),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(
+                        modifier = Modifier.size(22.dp),
+                        imageVector = icon,
+                        contentDescription = null
+                    )
+                }
+            }
+        },
+        headlineContent = { Text(text = title, style = MaterialTheme.typography.bodyLarge) },
+        supportingContent = {
+            Text(
+                text = value,
+                maxLines = valueMaxLines,
+                overflow = TextOverflow.Ellipsis,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        },
+        trailingContent = trailingContent,
+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+    )
+}
+
+private fun settingTitle(type: SettingType): String {
+    return when (type) {
+        is SettingType.Api -> "\u7f51\u7edc\u63a8\u8350\u8282\u70b9"
+        is SettingType.LauncherDisguise -> "\u56fe\u6807\u4f2a\u88c5"
+        is SettingType.AllGridColumns -> "\u7f51\u683c\u5217\u6570"
+        is SettingType.AppLanguage -> "\u5185\u5bb9\u8bed\u8a00"
+    }
+}
+
+private fun settingValue(type: SettingType, ui: SettingsUiState): String {
+    return when (type) {
+        is SettingType.Api -> ui.apiEndpoint
+        is SettingType.LauncherDisguise -> LauncherDisguise.fromId(ui.launcherDisguiseId).id
+        is SettingType.AllGridColumns -> ""
+        is SettingType.AppLanguage -> ui.appLanguage
+    }
+}
