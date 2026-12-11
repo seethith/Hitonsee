@@ -42,6 +42,7 @@ import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import okhttp3.ConnectionPool
+import okhttp3.Dispatcher
 import okhttp3.FormBody
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
@@ -185,16 +186,43 @@ class DesktopJmClient(
 
     private val systemProxySelector: ProxySelector? = ProxySelector.getDefault()
 
+    private data class CachedProxyEntry(
+        val proxies: List<Proxy>,
+        val expiresAtMs: Long,
+    )
+
+    // Cache system proxy lookups per (scheme, host) for 8s so Windows WinHTTP/WPAD auto-detect
+    // never blocks every single cover/page image request!
+    private val systemProxyCache = ConcurrentHashMap<String, CachedProxyEntry>()
+    private val systemProxyLocks = ConcurrentHashMap<String, Any>()
+
+    private fun resolveSystemProxyCached(uri: URI?): List<Proxy> {
+        val selector = systemProxySelector
+        if (uri == null || selector == null) return listOf(Proxy.NO_PROXY)
+        val cacheKey = "${uri.scheme.orEmpty().lowercase()}://${uri.host.orEmpty().lowercase()}"
+        val now = System.currentTimeMillis()
+        systemProxyCache[cacheKey]?.let { entry ->
+            if (entry.expiresAtMs > now) return entry.proxies
+        }
+        val lock = systemProxyLocks.computeIfAbsent(cacheKey) { Any() }
+        return synchronized(lock) {
+            val rechecked = System.currentTimeMillis()
+            systemProxyCache[cacheKey]?.let { entry ->
+                if (entry.expiresAtMs > rechecked) return@synchronized entry.proxies
+            }
+            val resolved = runCatching {
+                selector.select(uri)
+            }.getOrNull()?.takeIf { it.isNotEmpty() } ?: listOf(Proxy.NO_PROXY)
+            systemProxyCache[cacheKey] = CachedProxyEntry(resolved, rechecked + 8_000L)
+            resolved
+        }
+    }
+
     private val dynamicProxySelector = object : ProxySelector() {
         override fun select(uri: URI?): List<Proxy> {
             val s = storage.settings.value
             return when (s.proxyMode) {
-                DesktopProxyMode.NONE -> {
-                    val sys = runCatching {
-                        if (uri != null) systemProxySelector?.select(uri) else null
-                    }.getOrNull()
-                    if (!sys.isNullOrEmpty()) sys else listOf(Proxy.NO_PROXY)
-                }
+                DesktopProxyMode.NONE -> resolveSystemProxyCached(uri)
                 DesktopProxyMode.HTTP -> {
                     val host = s.proxyHost.trim()
                     if (host.isBlank() || s.proxyPort !in 1..65535) listOf(Proxy.NO_PROXY)
@@ -210,10 +238,11 @@ class DesktopJmClient(
 
         override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
             DesktopLog.error("Proxy", "代理连接失败: $uri", ioe)
+            systemProxyCache.clear()
         }
     }
 
-    private val sharedConnectionPool = ConnectionPool(24, 5, TimeUnit.MINUTES)
+    private val sharedConnectionPool = ConnectionPool(32, 5, TimeUnit.MINUTES)
 
     private val initialApiDomains: List<String> =
         (SHELF_VERIFIED_API_DOMAINS + JmConstants.DEFAULT_API_DOMAINS)
@@ -460,6 +489,10 @@ class DesktopJmClient(
 
     private val rawApiHttpClient: OkHttpClient = sdkContext.client.newBuilder()
         .connectionPool(sharedConnectionPool)
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
         .dns(dohDns)
         .proxySelector(dynamicProxySelector)
         .apply { interceptors().removeAll { it is RetryAndDomainRedirectInterceptor } }
@@ -479,6 +512,11 @@ class DesktopJmClient(
 
     val imageHttpClient: OkHttpClient = OkHttpClient.Builder()
         .connectionPool(sharedConnectionPool)
+        .dispatcher(Dispatcher().apply {
+            // OkHttp default maxRequestsPerHost=5 severely throttles 12-way covers + 6-way reader pages!
+            maxRequests = 64
+            maxRequestsPerHost = 16
+        })
         .dns(dohDns)
         .proxySelector(dynamicProxySelector)
         .connectTimeout(4, TimeUnit.SECONDS)

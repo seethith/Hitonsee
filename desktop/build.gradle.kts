@@ -32,6 +32,7 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
     implementation(libs.kotlinx.coroutines.swing)
+    implementation(libs.jna)
 
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
@@ -47,6 +48,8 @@ compose.desktop {
             *(listOf(
                 "-Xmx2g",
                 "-Dfile.encoding=UTF-8",
+                "-Dsun.awt.noerasebackground=true",
+                "-Djava.net.preferIPv4Stack=true",
                 "-Djava.net.useSystemProxies=true",
                 "-Dapple.awt.application.appearance=NSAppearanceNameDarkAqua",
             ) + if (isMacOs) listOf("--add-exports=java.desktop/com.apple.eawt.event=ALL-UNNAMED") else emptyList()).toTypedArray()

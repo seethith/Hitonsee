@@ -114,6 +114,7 @@ fun HitonseeDesktopApp(
     autoBootstrap: Boolean = true,
     onRegisterWindowKeyHandler: (((KeyEvent) -> Boolean)?) -> Unit = {},
     onRegisterWindowMagnifyHandler: (((Double) -> Unit)?) -> Unit = {},
+    onDarkThemeChanged: (Boolean) -> Unit = {},
 ) {
     val storage = remember { DesktopStorage() }
     val client = remember { DesktopJmClient(storage) }
@@ -144,6 +145,10 @@ fun HitonseeDesktopApp(
 
     LaunchedEffect(autoBootstrap) {
         if (autoBootstrap) client.bootstrap()
+    }
+
+    LaunchedEffect(settings.darkTheme) {
+        onDarkThemeChanged(settings.darkTheme)
     }
 
     fun navigate(route: DesktopRoute) {
