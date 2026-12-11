@@ -226,12 +226,7 @@ fun DesktopWeeklyScreen(
                 )
                 comics.isEmpty() -> DesktopEmptyOrError("本期暂无推荐漫画")
                 else -> {
-                    DesktopMacPullToRefreshBox(
-                        isRefreshing = loading,
-                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
-                        onRefresh = { activePeriod?.let { loadPeriod(it.id, isRefresh = true) } },
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(cols),
@@ -375,12 +370,7 @@ fun DesktopDinnerScreen(
                     )
                 },
             )
-            DesktopMacPullToRefreshBox(
-                isRefreshing = loading,
-                atTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
-                onRefresh = { loadPage(1, isRefresh = true) },
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-            ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when {
                     loading && articles.isEmpty() -> DesktopLoadingCenter("正在加载绅夜食堂...")
                     loadingArticle -> DesktopLoadingCenter("正在打开文章...")

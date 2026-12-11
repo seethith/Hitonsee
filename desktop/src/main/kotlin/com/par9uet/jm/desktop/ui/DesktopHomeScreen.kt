@@ -54,6 +54,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -197,16 +198,20 @@ fun DesktopHomeScreen(
                             if (active == null) {
                                 comics = emptyList()
                                 totalPages = 1
-                            } else if (page == 1 && active.initialComics.isNotEmpty() && !isRefresh) {
+                            } else if (page == 1 && active.initialComics.isNotEmpty()) {
+                                // Always use freshly fetched /promote section content on page 1 (both initial & refresh!)
+                                // so refreshing "连载更新" or "C108&推荐本本" never jumps to unrelated /promote_list items.
                                 comics = filterBlocked(active.initialComics)
                                 currentPage = 1
                                 totalPages = 5
                             } else {
                                 val res = client.fetchPromoteMore(active.raw, page).getOrThrow()
+                                val prevSize = comics.size
                                 val merged = if (page == 1) res.comics else (comics + res.comics).distinctBy { it.id }
                                 comics = filterBlocked(merged)
                                 currentPage = res.currentPage
-                                totalPages = res.totalPages
+                                // Stop cleanly if /promote_list returned no new unique comics
+                                totalPages = if (page > 1 && merged.size == prevSize) currentPage else res.totalPages
                             }
                         }
                         DiscoverMode.LATEST -> {
@@ -292,23 +297,30 @@ fun DesktopHomeScreen(
         }
     }
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val total = gridState.layoutInfo.totalItemsCount
-            val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            // Require actual user scroll (canScrollBackward) & near true bottom so 5-column desktop screens
-            // never fire a burst of pagination requests on initial load!
-            total > 0 && gridState.canScrollBackward && lastVisible >= total - 2
-        }
-    }
-
-    LaunchedEffect(shouldLoadMore, currentPage, totalPages, loading, loadingMore, loadMoreFailedPage) {
-        if (shouldLoadMore && !loading && !loadingMore && currentPage < totalPages && currentPage + 1 != loadMoreFailedPage) {
-            val now = System.currentTimeMillis()
-            val waitMs = 750L - (now - lastLoadMoreMs)
-            if (waitMs > 0L) delay(waitMs)
-            lastLoadMoreMs = System.currentTimeMillis()
-            loadPage(currentPage + 1)
+    // Continuous infinite pagination: read loading/loadingMore inside snapshotFlow so transitions
+    // from loadingMore=true -> false re-evaluate cleanly, while launching loadPage on scope so it NEVER self-cancels!
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val canTrigger = total > 0 &&
+                lastVisible >= total - 4 &&
+                !loading &&
+                !loadingMore &&
+                currentPage < totalPages &&
+                currentPage + 1 != loadMoreFailedPage
+            if (canTrigger) currentPage + 1 else -1
+        }.collect { nextPage ->
+            if (nextPage > 1 && !loading && !loadingMore) {
+                val now = System.currentTimeMillis()
+                val waitMs = 400L - (now - lastLoadMoreMs)
+                if (waitMs > 0L) delay(waitMs)
+                if (!loading && !loadingMore && currentPage + 1 == nextPage && nextPage <= totalPages) {
+                    lastLoadMoreMs = System.currentTimeMillis()
+                    scope.launch { loadPage(nextPage) }
+                }
+            }
         }
     }
 
@@ -700,12 +712,7 @@ fun DesktopHomeScreen(
                     onAction = { scope.launch { loadPage(1, isRefresh = true) } },
                 )
                 else -> {
-                    DesktopMacPullToRefreshBox(
-                        isRefreshing = loading,
-                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
-                        onRefresh = { loadPage(1, isRefresh = true) },
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(adaptiveColumns),

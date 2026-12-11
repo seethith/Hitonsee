@@ -61,6 +61,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -194,20 +195,31 @@ fun DesktopFavoritesScreen(
         }
     }
 
-    val shouldLoadMore by remember {
-        derivedStateOf {
-            val total = gridState.layoutInfo.totalItemsCount
-            val last = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && gridState.canScrollBackward && last >= total - 2
-        }
-    }
-    LaunchedEffect(shouldLoadMore, currentPage, totalPages, loading, loadingMore, loadMoreFailedPage) {
-        if (shouldLoadMore && user != null && !loading && !loadingMore && currentPage < totalPages && currentPage + 1 != loadMoreFailedPage) {
-            val now = System.currentTimeMillis()
-            val waitMs = 750L - (now - lastLoadMoreMs)
-            if (waitMs > 0L) delay(waitMs)
-            lastLoadMoreMs = System.currentTimeMillis()
-            loadPage(currentPage + 1)
+    // Continuous infinite pagination: read loading/loadingMore inside snapshotFlow so transitions
+    // re-evaluate cleanly, while launching loadPage on scope so it NEVER self-cancels (loads all 100+ favorites!).
+    LaunchedEffect(gridState) {
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val total = info.totalItemsCount
+            val last = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            val canTrigger = user != null &&
+                total > 0 &&
+                last >= total - 4 &&
+                !loading &&
+                !loadingMore &&
+                currentPage < totalPages &&
+                currentPage + 1 != loadMoreFailedPage
+            if (canTrigger) currentPage + 1 else -1
+        }.collect { nextPage ->
+            if (nextPage > 1 && user != null && !loading && !loadingMore) {
+                val now = System.currentTimeMillis()
+                val waitMs = 400L - (now - lastLoadMoreMs)
+                if (waitMs > 0L) delay(waitMs)
+                if (user != null && !loading && !loadingMore && currentPage + 1 == nextPage && nextPage <= totalPages) {
+                    lastLoadMoreMs = System.currentTimeMillis()
+                    scope.launch { loadPage(nextPage) }
+                }
+            }
         }
     }
 
@@ -472,12 +484,7 @@ fun DesktopFavoritesScreen(
                     )
                     displayedComics.isEmpty() -> DesktopEmptyOrError("当前筛选条件下暂无收藏漫画")
                     else -> {
-                        DesktopMacPullToRefreshBox(
-                            isRefreshing = loading,
-                            atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
-                            onRefresh = { loadPage(1, isRefresh = true) },
-                            modifier = Modifier.fillMaxSize(),
-                        ) {
+                        Box(modifier = Modifier.fillMaxSize()) {
                             LazyVerticalGrid(
                                 state = gridState,
                                 columns = GridCells.Fixed(cols),
