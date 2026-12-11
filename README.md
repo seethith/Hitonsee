@@ -1,7 +1,7 @@
 <div align="center">
   <img src="design/logo_readme.png" alt="Hitonsee" width="128">
   <h1>Hitonsee</h1>
-  <p>纯黑无界 OLED 视觉与极速加载体验的第三方漫画阅读客户端（Android / macOS / Windows）<br>
+  <p>纯黑无界 OLED 视觉与极速加载体验的禁漫天堂第三方漫画阅读客户端（Android / macOS / Windows）<br>
   Kotlin + Compose Multiplatform / Jetpack Compose · OkHttp/DoH 多路竞速网络层</p>
 </div>
 
