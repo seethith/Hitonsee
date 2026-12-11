@@ -1,7 +1,7 @@
 <div align="center">
   <img src="design/logo_readme.png" alt="Hitonsee" width="128">
   <h1>Hitonsee</h1>
-  <p>纯黑无界 OLED 视觉与极速加载体验的第三方漫画阅读 Android 客户端<br>
+  <p>纯黑无界 OLED 视觉与极速加载体验的禁漫天堂第三方漫画阅读 Android 客户端<br>
   Kotlin + Jetpack Compose + Material 3 · Room 本地库 · OkHttp/DoH 多路竞速网络层 · Koin 依赖注入</p>
 </div>
 
