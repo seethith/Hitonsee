@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.1.1
+
+桌面端（macOS / Windows）视觉与 Windows 网络加载专项修复：
+
+- **消除快速拉伸窗口白边（macOS & Windows）**：启用 `sun.awt.noerasebackground=true` 并将 AWT 窗口、根面板及底层 Skia 画布背景色与深浅色主题实时同步为纯黑 `#000000`，快速拖拽缩放窗口不再闪烁右侧/底部白边
+- **Windows 原生纯黑标题栏**：通过 Win32 `dwmapi.DwmSetWindowAttribute` 启用沉浸深色标题栏并设置纯黑标题栏底色与高对比文字色（兼容 Windows 10 / Windows 11，并随深浅色主题联动）
+- **Windows 网络与封面加载加速**：
+  - 修复 `DesktopDohDns` 并发惊群与 DoH 请求误绕 Windows 代理的问题（改为 `Proxy.NO_PROXY` 直连国内 DoH + 同域名单飞去重 + 2s 快速超时）
+  - 缓存系统代理查询结果（8 秒按域名缓存），避免 Windows WinHTTP / WPAD 自动检测阻塞每一张封面请求
+  - 放开 OkHttp `Dispatcher` 单主机并发上限（由默认 5 提升至 16，总并发 64），并启用 `java.net.preferIPv4Stack=true` 消除 Windows IPv6 连接卡顿
+
 ## v1.1.0
 
 新增 **macOS / Windows 原生桌面端**（Compose Multiplatform JVM），并抽取跨端共享协议核心 `:shared-core`：
