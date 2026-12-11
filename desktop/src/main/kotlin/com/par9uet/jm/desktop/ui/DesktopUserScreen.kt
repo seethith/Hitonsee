@@ -113,13 +113,14 @@ fun DesktopUserScreen(
                 )
             }
 
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                contentAlignment = Alignment.TopCenter,
-            ) {
+            val userScroll = rememberScrollState()
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .verticalScroll(userScroll),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
                 Column(
                     modifier = Modifier
                         .widthIn(max = 680.dp)
@@ -333,6 +334,8 @@ fun DesktopUserScreen(
                         }
                     }
                 }
+                }
+                DesktopFastScrollbar(userScroll)
             }
         }
 

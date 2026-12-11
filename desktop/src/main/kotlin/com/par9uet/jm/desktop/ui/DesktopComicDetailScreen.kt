@@ -84,6 +84,7 @@ import com.par9uet.jm.desktop.core.DesktopDownloadManager
 import com.par9uet.jm.desktop.core.DesktopImagePipeline
 import com.par9uet.jm.desktop.core.DesktopJmClient
 import com.par9uet.jm.desktop.core.DesktopStorage
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.jsoup.Jsoup
 
@@ -111,6 +112,7 @@ fun DesktopComicDetailScreen(
 
     var comic by remember(comicId) { mutableStateOf(initialComic) }
     var loading by remember(comicId) { mutableStateOf(true) }
+    var refreshSuccess by remember(comicId) { mutableStateOf(false) }
     var errorMsg by remember(comicId) { mutableStateOf<String?>(null) }
     var isFavorite by remember(comicId) { mutableStateOf(initialComic?.isCollect == true) }
     var isLiked by remember(comicId) { mutableStateOf(false) }
@@ -121,13 +123,18 @@ fun DesktopComicDetailScreen(
     var showFolderPicker by remember { mutableStateOf(false) }
     var favoriteFolders by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
 
-    LaunchedEffect(comicId) {
+    suspend fun loadDetail(isRefresh: Boolean = false) {
         loading = true
         errorMsg = null
         client.fetchComicDetail(comicId)
             .onSuccess { fetched ->
                 comic = fetched
                 isFavorite = fetched.isCollect
+                if (isRefresh) {
+                    refreshSuccess = true
+                    delay(650L)
+                    refreshSuccess = false
+                }
             }
             .onFailure {
                 if (comic == null) errorMsg = it.message ?: "加载详情失败"
@@ -135,6 +142,8 @@ fun DesktopComicDetailScreen(
             }
         loading = false
     }
+
+    LaunchedEffect(comicId) { loadDetail() }
 
     val activeComic = comic
     val chapters = remember(activeComic) {
@@ -178,6 +187,13 @@ fun DesktopComicDetailScreen(
                 title = activeComic?.name ?: "JM$displayComicId",
                 subtitle = "JM$displayComicId",
                 onBack = onBack,
+                actions = {
+                    DesktopRefreshActionButton(
+                        refreshing = loading,
+                        successFlash = refreshSuccess,
+                        onRefresh = { scope.launch { loadDetail(isRefresh = true) } },
+                    )
+                },
             )
 
             when {
@@ -668,6 +684,7 @@ fun DesktopComicDetailScreen(
                                 }
                             }
                         }
+                        DesktopFastScrollbar(scrollState)
                     }
                 }
             }

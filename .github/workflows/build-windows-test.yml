@@ -1,0 +1,51 @@
+# 手动触发的 Windows 测试包构建（仅产出 EXE 构件供下载测试，不创建/发布 GitHub Release）
+
+name: Build Windows Test EXE
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build-windows-exe:
+    name: Build Windows Test EXE (No Release)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Package Windows EXE
+        shell: pwsh
+        run: |
+          if (Test-Path "C:\Program Files (x86)\Inno Setup 6") {
+            $env:Path = "C:\Program Files (x86)\Inno Setup 6;$env:Path"
+          }
+          .\gradlew.bat :desktop:packageExe --console=plain --no-daemon
+          if ($LASTEXITCODE -ne 0) {
+            Get-ChildItem -Path desktop/build/compose/logs -Recurse -Filter *.txt -ErrorAction SilentlyContinue | ForEach-Object {
+              Write-Host "=== $($_.FullName) ==="
+              Get-Content $_.FullName
+            }
+            exit $LASTEXITCODE
+          }
+          New-Item -ItemType Directory -Force -Path dist-windows-exe | Out-Null
+          Copy-Item desktop/build/compose/binaries/main/exe/*.exe dist-windows-exe/
+          Get-ChildItem dist-windows-exe
+
+      - name: Upload Windows EXE artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: hitonsee-windows-test-exe
+          path: dist-windows-exe/*.exe
+          retention-days: 7
+          if-no-files-found: error

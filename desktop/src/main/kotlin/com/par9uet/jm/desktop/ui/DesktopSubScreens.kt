@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
@@ -99,6 +100,7 @@ import com.par9uet.jm.network.DOH_SERVER_CUSTOM
 import com.par9uet.jm.network.builtinDohServers
 import com.par9uet.jm.utils.formatBytes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.awt.Desktop
@@ -119,8 +121,20 @@ fun DesktopHistoryScreen(
 ) {
     val history by storage.history.collectAsState()
     val settings by storage.settings.collectAsState()
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var showClearConfirm by remember { mutableStateOf(false) }
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshSuccess by remember { mutableStateOf(false) }
+
+    suspend fun refreshHistory() {
+        refreshing = true
+        delay(220L)
+        refreshing = false
+        refreshSuccess = true
+        delay(650L)
+        refreshSuccess = false
+    }
 
     val filtered = remember(history, query) {
         val q = query.trim().lowercase()
@@ -137,6 +151,11 @@ fun DesktopHistoryScreen(
                 onBack = onBack,
                 showBackButton = showBackButton,
                 actions = {
+                    DesktopRefreshActionButton(
+                        refreshing = refreshing,
+                        successFlash = refreshSuccess,
+                        onRefresh = { scope.launch { refreshHistory() } },
+                    )
                     if (history.isNotEmpty()) {
                         IconButton(onClick = { showClearConfirm = true }) {
                             Icon(Icons.Rounded.DeleteOutline, contentDescription = "清空历史", tint = MaterialTheme.colorScheme.error)
@@ -155,7 +174,12 @@ fun DesktopHistoryScreen(
                     DesktopEmptyOrError("暂无本地阅读历史")
                 } else {
                     val gridState = rememberLazyGridState()
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    DesktopMacPullToRefreshBox(
+                        isRefreshing = refreshing,
+                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                        onRefresh = { refreshHistory() },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(cols),
@@ -182,10 +206,7 @@ fun DesktopHistoryScreen(
                                 )
                             }
                         }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(gridState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                        )
+                        DesktopFastScrollbar(gridState)
                     }
                 }
             }
@@ -222,12 +243,24 @@ fun DesktopDownloadsScreen(
     val downloads by storage.downloads.collectAsState()
     val tasks by downloadManager.tasks.collectAsState()
     val settings by storage.settings.collectAsState()
+    val scope = rememberCoroutineScope()
     var query by remember { mutableStateOf("") }
     var totalBytes by remember { mutableLongStateOf(0L) }
     var deleteTargetId by remember { mutableStateOf<Int?>(null) }
+    var refreshing by remember { mutableStateOf(false) }
+    var refreshSuccess by remember { mutableStateOf(false) }
 
     val activeTaskCount = remember(tasks) {
         tasks.count { it.status == DownloadTaskStatus.DOWNLOADING || it.status == DownloadTaskStatus.PENDING }
+    }
+
+    suspend fun refreshDownloads() {
+        refreshing = true
+        totalBytes = withContext(Dispatchers.IO) { storage.calculateDownloadsSizeBytes() }
+        refreshing = false
+        refreshSuccess = true
+        delay(650L)
+        refreshSuccess = false
     }
 
     LaunchedEffect(downloads) {
@@ -250,6 +283,11 @@ fun DesktopDownloadsScreen(
                 subtitle = "${downloads.size} 部 · ${formatBytes(totalBytes)}",
                 onBack = onBack,
                 actions = {
+                    DesktopRefreshActionButton(
+                        refreshing = refreshing,
+                        successFlash = refreshSuccess,
+                        onRefresh = { scope.launch { refreshDownloads() } },
+                    )
                     Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = if (activeTaskCount > 0) MaterialTheme.colorScheme.primaryContainer
@@ -286,7 +324,12 @@ fun DesktopDownloadsScreen(
                     DesktopEmptyOrError("暂无已下载的离线漫画")
                 } else {
                     val gridState = rememberLazyGridState()
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    DesktopMacPullToRefreshBox(
+                        isRefreshing = refreshing,
+                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                        onRefresh = { refreshDownloads() },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(cols),
@@ -310,10 +353,7 @@ fun DesktopDownloadsScreen(
                                 )
                             }
                         }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(gridState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                        )
+                        DesktopFastScrollbar(gridState)
                     }
                 }
             }
@@ -525,63 +565,90 @@ fun DesktopNotificationsScreen(
 ) {
     var items by remember { mutableStateOf<List<DesktopNotificationItem>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var refreshSuccess by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
     val scope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
 
-    LaunchedEffect(Unit) {
+    suspend fun loadNotifications(isRefresh: Boolean = false) {
+        loading = true
+        error = null
         client.fetchNotifications()
-            .onSuccess { items = it }
+            .onSuccess {
+                items = it
+                if (isRefresh) {
+                    refreshSuccess = true
+                    delay(650L)
+                    refreshSuccess = false
+                }
+            }
             .onFailure { error = it.message ?: "通知加载失败" }
         loading = false
     }
 
+    LaunchedEffect(Unit) { loadNotifications() }
+
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        DesktopSubTopBar(title = "站内通知", onBack = onBack)
+        DesktopSubTopBar(
+            title = "站内通知",
+            onBack = onBack,
+            actions = {
+                DesktopRefreshActionButton(
+                    refreshing = loading,
+                    successFlash = refreshSuccess,
+                    onRefresh = { scope.launch { loadNotifications(isRefresh = true) } },
+                )
+            },
+        )
         when {
-            loading -> DesktopLoadingCenter("正在加载通知...")
-            error != null -> DesktopEmptyOrError(error ?: "加载失败")
+            loading && items.isEmpty() -> DesktopLoadingCenter("正在加载通知...")
+            error != null && items.isEmpty() -> DesktopEmptyOrError(error ?: "加载失败")
             items.isEmpty() -> DesktopEmptyOrError("暂无站内通知")
-            else -> LazyColumn(
-                contentPadding = PaddingValues(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(items) { n ->
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(
-                            0.5.dp,
-                            if (n.unread) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(enabled = n.unread && n.id.isNotBlank()) {
-                                scope.launch {
-                                    client.markNotificationRead(n.id).onSuccess {
-                                        items = items.map { cur -> if (cur.id == n.id) cur.copy(unread = false) else cur }
+            else -> Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(items) { n ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(
+                                0.5.dp,
+                                if (n.unread) MaterialTheme.colorScheme.primary.copy(alpha = 0.6f)
+                                else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = n.unread && n.id.isNotBlank()) {
+                                    scope.launch {
+                                        client.markNotificationRead(n.id).onSuccess {
+                                            items = items.map { cur -> if (cur.id == n.id) cur.copy(unread = false) else cur }
+                                        }
+                                    }
+                                },
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (n.unread) {
+                                        Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                    }
+                                    Text(n.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                                    if (n.unread) {
+                                        Text("点击标已读", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                     }
                                 }
-                            },
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                if (n.unread) {
-                                    Box(Modifier.size(7.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                Text(n.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                if (n.time.isNotBlank()) {
+                                    Text(n.time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
-                                Text(n.title, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-                                if (n.unread) {
-                                    Text("点击标已读", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
-                                }
-                            }
-                            Text(n.content, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            if (n.time.isNotBlank()) {
-                                Text(n.time, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
+                DesktopFastScrollbar(listState)
             }
         }
     }
@@ -616,13 +683,14 @@ fun DesktopSettingsScreen(
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         DesktopSubTopBar(title = "设置", onBack = onBack, showBackButton = showBackButton)
 
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
-            contentAlignment = Alignment.TopCenter,
-        ) {
+        val settingsScroll = rememberScrollState()
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .verticalScroll(settingsScroll),
+                contentAlignment = Alignment.TopCenter,
+            ) {
             Column(
                 modifier = Modifier
                     .widthIn(max = 720.dp)
@@ -923,6 +991,8 @@ fun DesktopSettingsScreen(
                     )
                 }
             }
+            }
+            DesktopFastScrollbar(settingsScroll)
         }
     }
 }
@@ -972,19 +1042,24 @@ fun DesktopLogViewerScreen(
         if (shown.isEmpty()) {
             DesktopEmptyOrError("暂无日志记录")
         } else {
-            LazyColumn(
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.fillMaxSize(),
-            ) {
-                items(shown.asReversed()) { entry ->
-                    Text(
-                        text = "[${entry.time}] [${if (entry.isError) "E" else "I"}/${entry.tag}] ${entry.message}",
-                        fontFamily = FontFamily.Monospace,
-                        fontSize = 12.sp,
-                        color = if (entry.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            val logListState = rememberLazyListState()
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                LazyColumn(
+                    state = logListState,
+                    contentPadding = PaddingValues(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    modifier = Modifier.fillMaxSize(),
+                ) {
+                    items(shown.asReversed()) { entry ->
+                        Text(
+                            text = "[${entry.time}] [${if (entry.isError) "E" else "I"}/${entry.tag}] ${entry.message}",
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 12.sp,
+                            color = if (entry.isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
+                DesktopFastScrollbar(logListState)
             }
         }
     }

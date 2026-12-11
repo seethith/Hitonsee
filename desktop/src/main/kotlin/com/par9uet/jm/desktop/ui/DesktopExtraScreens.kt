@@ -86,6 +86,7 @@ import com.par9uet.jm.desktop.core.DesktopStorage
 import com.par9uet.jm.desktop.core.DesktopWeeklyMeta
 import com.par9uet.jm.utils.formatBytes
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.jsoup.Jsoup
@@ -113,14 +114,22 @@ fun DesktopWeeklyScreen(
     var periodMenuExpanded by remember { mutableStateOf(false) }
     var comics by remember { mutableStateOf<List<Comic>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
+    var refreshSuccess by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val gridState = rememberLazyGridState()
 
-    suspend fun loadPeriod(periodId: String) {
+    suspend fun loadPeriod(periodId: String, isRefresh: Boolean = false) {
         loading = true
         errorMsg = null
         client.fetchWeeklyDetail(periodId)
-            .onSuccess { comics = it }
+            .onSuccess {
+                comics = it
+                if (isRefresh) {
+                    refreshSuccess = true
+                    delay(650L)
+                    refreshSuccess = false
+                }
+            }
             .onFailure { errorMsg = it.message ?: "加载周刊榜单失败" }
         loading = false
     }
@@ -151,6 +160,11 @@ fun DesktopWeeklyScreen(
             subtitle = activePeriodLabel,
             onBack = onBack,
             actions = {
+                DesktopRefreshActionButton(
+                    refreshing = loading,
+                    successFlash = refreshSuccess,
+                    onRefresh = { activePeriod?.let { scope.launch { loadPeriod(it.id, isRefresh = true) } } },
+                )
                 val periods = meta?.periods.orEmpty()
                 if (periods.isNotEmpty()) {
                     Box {
@@ -212,7 +226,12 @@ fun DesktopWeeklyScreen(
                 )
                 comics.isEmpty() -> DesktopEmptyOrError("本期暂无推荐漫画")
                 else -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    DesktopMacPullToRefreshBox(
+                        isRefreshing = loading,
+                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                        onRefresh = { activePeriod?.let { loadPeriod(it.id, isRefresh = true) } },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(cols),
@@ -230,10 +249,7 @@ fun DesktopWeeklyScreen(
                                 )
                             }
                         }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(gridState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                        )
+                        DesktopFastScrollbar(gridState)
                     }
                 }
             }
@@ -257,13 +273,14 @@ fun DesktopDinnerScreen(
     var total by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(true) }
+    var refreshSuccess by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
     var activeArticle by remember { mutableStateOf<DesktopDinnerArticle?>(null) }
     var loadingArticle by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
 
-    suspend fun loadPage(p: Int) {
+    suspend fun loadPage(p: Int, isRefresh: Boolean = false) {
         loading = true
         errorMsg = null
         client.fetchDinnerList(p)
@@ -271,6 +288,11 @@ fun DesktopDinnerScreen(
                 total = cnt
                 articles = if (p == 1) list else (articles + list).distinctBy { it.id }
                 page = p
+                if (isRefresh) {
+                    refreshSuccess = true
+                    delay(650L)
+                    refreshSuccess = false
+                }
             }
             .onFailure {
                 if (p == 1) errorMsg = it.message ?: "绅夜食堂加载失败"
@@ -341,8 +363,24 @@ fun DesktopDinnerScreen(
                 }
             }
         } else {
-            DesktopSubTopBar(title = "绅夜食堂", subtitle = if (total > 0) "共 $total 篇" else null, onBack = onBack)
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            DesktopSubTopBar(
+                title = "绅夜食堂",
+                subtitle = if (total > 0) "共 $total 篇" else null,
+                onBack = onBack,
+                actions = {
+                    DesktopRefreshActionButton(
+                        refreshing = loading,
+                        successFlash = refreshSuccess,
+                        onRefresh = { scope.launch { loadPage(1, isRefresh = true) } },
+                    )
+                },
+            )
+            DesktopMacPullToRefreshBox(
+                isRefreshing = loading,
+                atTop = { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 },
+                onRefresh = { loadPage(1, isRefresh = true) },
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+            ) {
                 when {
                     loading && articles.isEmpty() -> DesktopLoadingCenter("正在加载绅夜食堂...")
                     loadingArticle -> DesktopLoadingCenter("正在打开文章...")
@@ -420,10 +458,7 @@ fun DesktopDinnerScreen(
                                 }
                             }
                         }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(listState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                        )
+                        DesktopFastScrollbar(listState)
                     }
                 }
             }
@@ -478,10 +513,11 @@ fun DesktopMyCommentsScreen(
     var total by remember { mutableIntStateOf(0) }
     var page by remember { mutableIntStateOf(1) }
     var loading by remember { mutableStateOf(true) }
+    var refreshSuccess by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     val listState = rememberLazyListState()
 
-    suspend fun load(p: Int) {
+    suspend fun load(p: Int, isRefresh: Boolean = false) {
         loading = true
         errorMsg = null
         client.fetchUserComments(p)
@@ -489,6 +525,11 @@ fun DesktopMyCommentsScreen(
                 total = t
                 comments = if (p == 1) list else (comments + list).distinctBy { it.identityKey }
                 page = p
+                if (isRefresh) {
+                    refreshSuccess = true
+                    delay(650L)
+                    refreshSuccess = false
+                }
             }
             .onFailure {
                 if (p == 1) errorMsg = it.message ?: "我的评论加载失败"
@@ -499,7 +540,18 @@ fun DesktopMyCommentsScreen(
     LaunchedEffect(Unit) { load(1) }
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
-        DesktopSubTopBar(title = "我的评论", subtitle = if (total > 0) "共 $total 条" else null, onBack = onBack)
+        DesktopSubTopBar(
+            title = "我的评论",
+            subtitle = if (total > 0) "共 $total 条" else null,
+            onBack = onBack,
+            actions = {
+                DesktopRefreshActionButton(
+                    refreshing = loading,
+                    successFlash = refreshSuccess,
+                    onRefresh = { scope.launch { load(1, isRefresh = true) } },
+                )
+            },
+        )
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             when {
                 loading && comments.isEmpty() -> DesktopLoadingCenter("正在加载我的评论...")
@@ -555,10 +607,7 @@ fun DesktopMyCommentsScreen(
                             }
                         }
                     }
-                    VerticalScrollbar(
-                        adapter = rememberScrollbarAdapter(listState),
-                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                    )
+                    DesktopFastScrollbar(listState)
                 }
             }
         }

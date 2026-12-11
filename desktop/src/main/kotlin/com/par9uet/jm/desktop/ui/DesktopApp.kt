@@ -201,12 +201,30 @@ fun HitonseeDesktopApp(
         paletteId = settings.paletteId,
         darkTheme = settings.darkTheme,
     ) {
-        Box(
+        Column(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
                 .onPreviewKeyEvent(dispatchKeyEvent),
         ) {
+            // Seamless pure-black OLED macOS title bar strip (transparentTitleBar + fullWindowContent)
+            if (isDesktopMacOs && !isFullscreen) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(28.dp)
+                        .background(MaterialTheme.colorScheme.background),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "Hitonsee",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.72f),
+                    )
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
             // Keep RootTabs always mounted underneath sub-routes (hidden with zero layout cost)
             // so returning from Detail/Reader/Search NEVER loses Home/Favorites scroll position or data!
             Box(modifier = Modifier.keepAliveVisibility(currentRoute is DesktopRoute.RootTabs)) {
@@ -397,7 +415,7 @@ fun HitonseeDesktopApp(
             }
 
             // Bottom Toast Overlay (auto-dismisses quickly & clickable to dismiss immediately)
-            AnimatedVisibility(
+            androidx.compose.animation.AnimatedVisibility(
                 visible = toastText != null,
                 enter = fadeIn(),
                 exit = fadeOut(),
@@ -419,6 +437,7 @@ fun HitonseeDesktopApp(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 9.dp),
                     )
                 }
+            }
             }
         }
     }

@@ -5,8 +5,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.ScrollState
+import androidx.compose.foundation.VerticalScrollbar
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,13 +33,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.grid.LazyGridState
+import androidx.compose.foundation.rememberScrollbarAdapter
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.BrokenImage
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -45,13 +55,16 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -71,7 +84,12 @@ import java.io.File
 import org.jetbrains.skia.Image as SkiaImage
 import androidx.compose.ui.graphics.toComposeImageBitmap
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+val isDesktopMacOs: Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("mac")
+val isDesktopWindows: Boolean = System.getProperty("os.name").orEmpty().lowercase().contains("win")
 
 @Composable
 fun DesktopAsyncCover(
@@ -503,6 +521,258 @@ fun DesktopEmptyOrError(
                         style = MaterialTheme.typography.labelLarge,
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Uniform top-right refresh button with Hitonsee green checkmark flash on completion.
+ */
+@Composable
+fun DesktopRefreshActionButton(
+    refreshing: Boolean,
+    successFlash: Boolean,
+    onRefresh: () -> Unit,
+    contentDescription: String = "刷新",
+) {
+    IconButton(
+        onClick = onRefresh,
+        enabled = !refreshing,
+    ) {
+        when {
+            successFlash -> Icon(
+                imageVector = Icons.Rounded.Check,
+                contentDescription = "刷新成功",
+                tint = Color(0xFF34D399),
+                modifier = Modifier.size(21.dp),
+            )
+            refreshing -> CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
+            else -> Icon(
+                imageVector = Icons.Rounded.Refresh,
+                contentDescription = contentDescription,
+                tint = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.size(21.dp),
+            )
+        }
+    }
+}
+
+/**
+ * Smooth OLED-visible right-edge scrollbar (brightens on scroll/hover, gently rests when idle).
+ */
+@Composable
+fun BoxScope.DesktopFastScrollbar(
+    gridState: LazyGridState,
+    modifier: Modifier = Modifier,
+) {
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
+    var recentlyScrolled by remember { mutableStateOf(false) }
+    LaunchedEffect(gridState.isScrollInProgress) {
+        if (gridState.isScrollInProgress) {
+            recentlyScrolled = true
+        } else if (recentlyScrolled) {
+            delay(900L)
+            recentlyScrolled = false
+        }
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (hovered || recentlyScrolled) 1f else 0.42f,
+        animationSpec = tween(220),
+    )
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(gridState),
+        modifier = modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .padding(end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .hoverable(hoverSource)
+            .alpha(alpha),
+    )
+}
+
+@Composable
+fun BoxScope.DesktopFastScrollbar(
+    listState: LazyListState,
+    modifier: Modifier = Modifier,
+) {
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
+    var recentlyScrolled by remember { mutableStateOf(false) }
+    LaunchedEffect(listState.isScrollInProgress) {
+        if (listState.isScrollInProgress) {
+            recentlyScrolled = true
+        } else if (recentlyScrolled) {
+            delay(900L)
+            recentlyScrolled = false
+        }
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (hovered || recentlyScrolled) 1f else 0.42f,
+        animationSpec = tween(220),
+    )
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(listState),
+        modifier = modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .padding(end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .hoverable(hoverSource)
+            .alpha(alpha),
+    )
+}
+
+@Composable
+fun BoxScope.DesktopFastScrollbar(
+    scrollState: ScrollState,
+    modifier: Modifier = Modifier,
+) {
+    val hoverSource = remember { MutableInteractionSource() }
+    val hovered by hoverSource.collectIsHoveredAsState()
+    var recentlyScrolled by remember { mutableStateOf(false) }
+    LaunchedEffect(scrollState.isScrollInProgress) {
+        if (scrollState.isScrollInProgress) {
+            recentlyScrolled = true
+        } else if (recentlyScrolled) {
+            delay(900L)
+            recentlyScrolled = false
+        }
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (hovered || recentlyScrolled) 1f else 0.42f,
+        animationSpec = tween(220),
+    )
+    VerticalScrollbar(
+        adapter = rememberScrollbarAdapter(scrollState),
+        modifier = modifier
+            .align(Alignment.CenterEnd)
+            .fillMaxHeight()
+            .padding(end = 4.dp, top = 4.dp, bottom = 4.dp)
+            .hoverable(hoverSource)
+            .alpha(alpha),
+    )
+}
+
+/**
+ * macOS top overscroll pull-to-refresh gesture container (shows sleek top indicator + green check on success).
+ * On Windows, renders content directly without overscroll refresh (Windows uses explicit top-right refresh buttons).
+ */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+fun DesktopMacPullToRefreshBox(
+    isRefreshing: Boolean,
+    atTop: () -> Boolean,
+    onRefresh: suspend () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    if (!isDesktopMacOs) {
+        Box(modifier = modifier, content = content)
+        return
+    }
+
+    val scope = rememberCoroutineScope()
+    var pullAmount by remember { mutableFloatStateOf(0f) }
+    var internalRefreshing by remember { mutableStateOf(false) }
+    var successFlash by remember { mutableStateOf(false) }
+    val lastPullEventMs = remember { object { var value = 0L } }
+
+    // Auto-decay pull indicator cleanly if user stops scrolling before threshold
+    LaunchedEffect(pullAmount) {
+        if (pullAmount > 0f && !internalRefreshing && !isRefreshing) {
+            delay(280L)
+            if (System.currentTimeMillis() - lastPullEventMs.value >= 250L) {
+                pullAmount = 0f
+            }
+        }
+    }
+
+    val activeRefreshing = internalRefreshing || isRefreshing
+    val triggerThreshold = 5.5f
+
+    Box(
+        modifier = modifier.onPointerEvent(PointerEventType.Scroll) { ev ->
+            val deltaY = ev.changes.firstOrNull()?.scrollDelta?.y ?: 0f
+            if (activeRefreshing || successFlash) return@onPointerEvent
+            // On macOS natural scrolling, pulling down at the top emits negative scrollDelta.y
+            if (deltaY < -0.05f && atTop()) {
+                val now = System.currentTimeMillis()
+                if (now - lastPullEventMs.value > 500L) pullAmount = 0f
+                lastPullEventMs.value = now
+                pullAmount = (pullAmount + (-deltaY)).coerceAtMost(triggerThreshold * 1.3f)
+                if (pullAmount >= triggerThreshold) {
+                    pullAmount = 0f
+                    internalRefreshing = true
+                    scope.launch {
+                        runCatching { onRefresh() }
+                        internalRefreshing = false
+                        successFlash = true
+                        delay(700L)
+                        successFlash = false
+                    }
+                }
+            } else if (deltaY > 0.05f && pullAmount > 0f) {
+                pullAmount = 0f
+            }
+        },
+    ) {
+        content()
+
+        val showPill = pullAmount > 0.8f || activeRefreshing || successFlash
+        AnimatedVisibility(
+            visible = showPill,
+            enter = fadeIn(tween(150)) + slideInVertically(tween(180)) { -it },
+            exit = fadeOut(tween(180)) + slideOutVertically(tween(180)) { -it },
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp),
+        ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                border = BorderStroke(
+                    0.6.dp,
+                    if (successFlash) Color(0xFF34D399).copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                ),
+                shadowElevation = 8.dp,
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    when {
+                        successFlash -> {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = Color(0xFF34D399),
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text("已刷新", style = MaterialTheme.typography.labelMedium, color = Color(0xFF34D399))
+                        }
+                        activeRefreshing -> {
+                            CircularProgressIndicator(strokeWidth = 2.dp, modifier = Modifier.size(14.dp))
+                            Text("正在刷新...", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurface)
+                        }
+                        else -> {
+                            val progress = (pullAmount / triggerThreshold).coerceIn(0f, 1f)
+                            Icon(
+                                imageVector = Icons.Rounded.ArrowDownward,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp).graphicsLayer { rotationZ = progress * 180f },
+                            )
+                            Text(
+                                text = if (progress >= 0.85f) "即将刷新" else "下拉刷新",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
             }
         }

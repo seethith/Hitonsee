@@ -37,8 +37,7 @@ class DesktopImagePipeline(
     private val coverSemaphore = Semaphore(12)
     private val pageSemaphore = Semaphore(6)
     private val hostPenalties = ConcurrentHashMap<String, Long>()
-    @Volatile
-    private var preferredHost: String? = null
+    private val hostEwmaLatencyMs = ConcurrentHashMap<String, Double>()
     private val coverCacheDir = File(DesktopPaths.cacheDir, "covers").apply { mkdirs() }
     private val pageCacheDir = File(DesktopPaths.cacheDir, "pages").apply { mkdirs() }
 
@@ -200,22 +199,23 @@ class DesktopImagePipeline(
 
     private fun orderedHosts(shardSeed: Int): List<String> {
         val now = System.currentTimeMillis()
-        val winner = preferredHost?.takeIf { (hostPenalties[it] ?: 0L) <= now }
-        val base = (listOfNotNull(winner) + client.imageHosts.value).distinct()
+        val base = client.imageHosts.value.distinct()
         val healthy = base.filter { (hostPenalties[it] ?: 0L) <= now }
-        val interleaved = interleaveByFamily(if (healthy.isNotEmpty()) healthy else base)
+        val pool = if (healthy.isNotEmpty()) healthy else base
+        // Rank healthy hosts by measured EWMA latency (fast 180ms hosts stay pinned at front; slow 1500ms hosts sink)
+        val ranked = pool.sortedWith(
+            compareBy<String> { hostEwmaLatencyMs[it] ?: 360.0 }
+                .thenBy { base.indexOf(it) }
+        )
+        val interleaved = interleaveByFamily(ranked)
         if (interleaved.size <= 2) return interleaved
-        // Keep the top-2 fastest distinct-family hosts in front (light sharding across top 2 when known),
-        // preventing requests from constantly rotating onto slow tail CDNs.
-        return if (winner != null) {
-            val top2 = interleaved.take(2)
-            val rest = interleaved.drop(2)
-            if (abs(shardSeed) % 3 == 0 && top2.size == 2) listOf(top2[1], top2[0]) + rest else interleaved
+        // Only shard lightly across top-2 distinct-family hosts when BOTH are genuinely fast (< 450ms)
+        val lat0 = hostEwmaLatencyMs[interleaved[0]] ?: 360.0
+        val lat1 = hostEwmaLatencyMs[interleaved[1]] ?: 360.0
+        return if (lat1 <= lat0 * 1.45 && lat1 < 450.0 && abs(shardSeed) % 2 == 1) {
+            listOf(interleaved[1], interleaved[0]) + interleaved.drop(2)
         } else {
-            val topCount = minOf(3, interleaved.size)
-            val shift = abs(shardSeed) % topCount
-            val top = interleaved.take(topCount)
-            top.drop(shift) + top.take(shift) + interleaved.drop(topCount)
+            interleaved
         }
     }
 
@@ -254,12 +254,13 @@ class DesktopImagePipeline(
         val second = hosts.drop(1).firstOrNull { domainFamily(it) != domainFamily(first) }
             ?: hosts.getOrNull(1)
 
-        // Hedged race: start primary; if not ready in 180ms, race a different domain family!
+        // Hedged race: start primary; only hedge to a second distinct family if primary takes > 350ms
+        // (avoids wasting 2x sockets/bandwidth when primary responds in ~180ms!).
         val winner = if (second != null) {
             coroutineScope {
                 val primary = async(Dispatchers.IO) { fetchFromHost(first, path) }
                 val backup = async(Dispatchers.IO) {
-                    delay(180L)
+                    delay(350L)
                     fetchFromHost(second, path)
                 }
                 try {
@@ -297,13 +298,16 @@ class DesktopImagePipeline(
 
     private fun fetchFromHost(host: String, path: String): ByteArray? {
         val url = "https://$host$path"
+        val t0 = System.currentTimeMillis()
         val bytes = fetchDirectBytes(url)
+        val elapsedMs = (System.currentTimeMillis() - t0).coerceAtLeast(1L).toDouble()
         if (bytes == null) {
             hostPenalties[host] = System.currentTimeMillis() + 60_000L
-            if (preferredHost == host) preferredHost = null
+            hostEwmaLatencyMs[host] = ((hostEwmaLatencyMs[host] ?: 600.0) * 0.5 + 2500.0 * 0.5)
         } else {
             hostPenalties.remove(host)
-            preferredHost = host
+            val prev = hostEwmaLatencyMs[host]
+            hostEwmaLatencyMs[host] = if (prev == null) elapsedMs else (prev * 0.65 + elapsedMs * 0.35)
         }
         return bytes
     }

@@ -158,6 +158,7 @@ fun DesktopHomeScreen(
     var loading by remember { mutableStateOf(true) }
     var loadingMore by remember { mutableStateOf(false) }
     var loadMoreFailedPage by remember { mutableIntStateOf(-1) }
+    var lastLoadMoreMs by remember { mutableStateOf(0L) }
     var refreshSuccessFlash by remember { mutableStateOf(false) }
     var errorMsg by remember { mutableStateOf<String?>(null) }
 
@@ -295,12 +296,18 @@ fun DesktopHomeScreen(
         derivedStateOf {
             val total = gridState.layoutInfo.totalItemsCount
             val lastVisible = gridState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total > 0 && lastVisible >= total - 8
+            // Require actual user scroll (canScrollBackward) & near true bottom so 5-column desktop screens
+            // never fire a burst of pagination requests on initial load!
+            total > 0 && gridState.canScrollBackward && lastVisible >= total - 2
         }
     }
 
     LaunchedEffect(shouldLoadMore, currentPage, totalPages, loading, loadingMore, loadMoreFailedPage) {
         if (shouldLoadMore && !loading && !loadingMore && currentPage < totalPages && currentPage + 1 != loadMoreFailedPage) {
+            val now = System.currentTimeMillis()
+            val waitMs = 750L - (now - lastLoadMoreMs)
+            if (waitMs > 0L) delay(waitMs)
+            lastLoadMoreMs = System.currentTimeMillis()
             loadPage(currentPage + 1)
         }
     }
@@ -693,7 +700,12 @@ fun DesktopHomeScreen(
                     onAction = { scope.launch { loadPage(1, isRefresh = true) } },
                 )
                 else -> {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    DesktopMacPullToRefreshBox(
+                        isRefreshing = loading,
+                        atTop = { gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset == 0 },
+                        onRefresh = { loadPage(1, isRefresh = true) },
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         LazyVerticalGrid(
                             state = gridState,
                             columns = GridCells.Fixed(adaptiveColumns),
@@ -710,7 +722,7 @@ fun DesktopHomeScreen(
                                     onClick = { onOpenComic(comic) },
                                 )
                             }
-                            if (loadingMore) {
+                            if (loadingMore && !isDesktopWindows) {
                                 item(span = { GridItemSpan(maxLineSpan) }) {
                                     Box(
                                         modifier = Modifier.fillMaxWidth().padding(vertical = 18.dp),
@@ -721,10 +733,7 @@ fun DesktopHomeScreen(
                                 }
                             }
                         }
-                        VerticalScrollbar(
-                            adapter = rememberScrollbarAdapter(gridState),
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().padding(end = 3.dp),
-                        )
+                        DesktopFastScrollbar(gridState)
                     }
                 }
             }
