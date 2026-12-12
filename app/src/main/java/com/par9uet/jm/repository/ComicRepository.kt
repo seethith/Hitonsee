@@ -42,6 +42,12 @@ interface ComicRepository {
     suspend fun getNetworkHomePage(forceRefresh: Boolean): NetWorkResult<List<HomeComicSwiperItem>> =
         getNetworkHomePage()
 
+    /** Paginated loader for a /promote discovery section (page >= 2; empty default for test fakes). */
+    suspend fun getPromoteSectionPage(
+        section: HomeComicSwiperItem,
+        page: Int,
+    ): NetWorkResult<List<Comic>> = NetWorkResult.Success(emptyList())
+
     /** Official hot search tags for quick search discovery. */
     suspend fun getHotTags(): NetWorkResult<List<String>> = NetWorkResult.Success(emptyList())
 

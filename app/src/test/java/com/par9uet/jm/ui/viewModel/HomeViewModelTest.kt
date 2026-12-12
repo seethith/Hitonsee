@@ -89,8 +89,11 @@ class HomeViewModelTest {
             { NetWorkResult.Error("stub") },
         private val networkHandler: suspend () -> NetWorkResult<List<HomeComicSwiperItem>> =
             { NetWorkResult.Error("stub") },
+        private val promotePageHandler: suspend (HomeComicSwiperItem, Int) -> NetWorkResult<List<Comic>> =
+            { _, _ -> NetWorkResult.Success(emptyList()) },
     ) : ComicRepository {
         val embeddedCalls = mutableListOf<String>()
+        val promotePageCalls = mutableListOf<Pair<String, Int>>()
         var networkPageCalls = 0
 
         override suspend fun getEmbeddedHomeCategory(
@@ -103,6 +106,14 @@ class HomeViewModelTest {
         override suspend fun getNetworkHomePage(): NetWorkResult<List<HomeComicSwiperItem>> {
             networkPageCalls++
             return networkHandler()
+        }
+
+        override suspend fun getPromoteSectionPage(
+            section: HomeComicSwiperItem,
+            page: Int,
+        ): NetWorkResult<List<Comic>> {
+            promotePageCalls.add(section.id to page)
+            return promotePageHandler(section, page)
         }
 
         override suspend fun getComicDetail(id: Int): NetWorkResult<Comic> =
@@ -846,6 +857,59 @@ class HomeViewModelTest {
         startup.awaitIdle()
         assertTrue(vm.homeState.value.states.values.any { it.isLoading })
         refresh.complete(NetWorkResult.Success(listOf(item(2)))); runCurrent()
+    }
+
+    @Test
+    fun promoteSectionSupportsInfinitePaginationViaPromoteList() = runTest(scheduler) {
+        val sectionSerial = HomeComicSwiperItem(
+            id = "26",
+            title = "连载更新",
+            list = (1..12).map { item(it) },
+            type = "promote",
+        )
+        val sectionC108 = HomeComicSwiperItem(
+            id = "29",
+            title = "C108&推荐本本",
+            list = (101..112).map { item(it) },
+            type = "promote",
+        )
+        val repo = FakeComicRepository(
+            networkHandler = { NetWorkResult.Success(listOf(sectionSerial, sectionC108)) },
+            promotePageHandler = { section, page ->
+                if (section.id == "29" && page == 2) {
+                    // Includes one duplicate (112) + 11 new items (113..123)
+                    NetWorkResult.Success((112..123).map { item(it) })
+                } else {
+                    NetWorkResult.Success(emptyList())
+                }
+            },
+        )
+        val settings = FakeSettings(recommendEnabled = true)
+        val vm = HomeViewModel(repo, settings, settings, settings, unreadStatus, settings)
+        vm.refreshHome()
+        advanceUntilIdle()
+
+        // Default landing page is swapped to C108 ("net_29") with hasMore = true
+        assertEquals("net_29", vm.homeState.value.selectedCategoryId)
+        val initial = vm.homeState.value.states["net_29"]!!
+        assertTrue(initial.hasMore)
+        assertEquals(12, initial.content.size)
+
+        // Load page 2 -> deduplicates and stays pageable
+        vm.loadMoreSelectedCategory()
+        advanceUntilIdle()
+        val afterPage2 = vm.homeState.value.states["net_29"]!!
+        assertEquals(listOf("29" to 2), repo.promotePageCalls)
+        assertEquals(23, afterPage2.content.size)
+        assertTrue(afterPage2.hasMore)
+        assertEquals(2, afterPage2.loadedPage)
+
+        // Load page 3 -> empty response stops pagination cleanly
+        vm.loadMoreSelectedCategory()
+        advanceUntilIdle()
+        val afterPage3 = vm.homeState.value.states["net_29"]!!
+        assertEquals(listOf("29" to 2, "29" to 3), repo.promotePageCalls)
+        assertFalse(afterPage3.hasMore)
     }
 
 }

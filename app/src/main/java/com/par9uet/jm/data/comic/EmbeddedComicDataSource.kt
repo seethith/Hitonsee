@@ -1,5 +1,6 @@
 package com.par9uet.jm.data.comic
 
+import com.par9uet.jm.data.comic.mapper.isPlaceholderAlbumMeta
 import com.par9uet.jm.data.comic.mapper.toCommentListItem
 import com.par9uet.jm.data.comic.mapper.toComicDetailResponse
 import com.par9uet.jm.data.comic.mapper.toComicListResponse
@@ -37,7 +38,9 @@ import io.github.jukomu.jmcomic.api.enums.OrderBy
 import io.github.jukomu.jmcomic.api.enums.SearchMainTag
 import io.github.jukomu.jmcomic.api.enums.TimeOption
 import io.github.jukomu.jmcomic.api.model.ForumQuery
+import io.github.jukomu.jmcomic.api.model.JmAlbumMeta
 import io.github.jukomu.jmcomic.api.model.JmImage
+import io.github.jukomu.jmcomic.api.model.JmPromoteCategory
 import io.github.jukomu.jmcomic.api.model.SearchQuery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -77,6 +80,16 @@ interface ComicEmbeddedDataSource {
         categoryId: String,
         page: Int = 1,
     ): NetWorkResult<List<HomeSwiperComicListItemResponse.ListItem>>
+
+    suspend fun getPromoteMore(
+        id: String,
+        title: String,
+        type: String,
+        slug: String,
+        filterVal: String,
+        page: Int,
+    ): NetWorkResult<List<HomeSwiperComicListItemResponse.ListItem>> =
+        NetWorkResult.Success(emptyList())
 
     suspend fun getHotTags(): NetWorkResult<List<String>>
 
@@ -178,6 +191,28 @@ class EmbeddedComicDataSource(
             }
         }
 
+    override suspend fun getPromoteMore(
+        id: String,
+        title: String,
+        type: String,
+        slug: String,
+        filterVal: String,
+        page: Int,
+    ): NetWorkResult<List<HomeSwiperComicListItemResponse.ListItem>> =
+        safeEmbeddedCall("内置 API 获取发现更多失败") {
+            val safePage = page.coerceAtLeast(1)
+            val client = getEmbeddedClient()
+            val section = JmPromoteCategory(
+                id,
+                title,
+                slug,
+                type.ifBlank { "promote" },
+                filterVal,
+                emptyList(),
+            )
+            client.getPromoteList(section, safePage).content().toValidHomeListItems()
+        }
+
     override suspend fun getHomeCategory(
         categoryId: String,
         page: Int,
@@ -187,41 +222,41 @@ class EmbeddedComicDataSource(
             val client = getEmbeddedClient()
             when {
                 categoryId == "builtin_latest" ->
-                    client.getLatest(safePage).content().orEmpty().map { it.toHomeListItem() }
+                    client.getLatest(safePage).content().toValidHomeListItems()
 
                 categoryId == "builtin_day_hot" ->
                     client.getCategories(
                         SearchQuery.Builder()
                             .orderBy(OrderBy.MOST_VIEWED).time(TimeOption.TODAY).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_week_hot" ->
                     client.getCategories(
                         SearchQuery.Builder()
                             .orderBy(OrderBy.MOST_VIEWED).time(TimeOption.WEEK).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_month_hot" ->
                     client.getCategories(
                         SearchQuery.Builder()
                             .orderBy(OrderBy.MOST_VIEWED).time(TimeOption.MONTH).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_all_hot" ->
                     client.getCategories(
                         SearchQuery.Builder()
                             .orderBy(OrderBy.MOST_VIEWED).time(TimeOption.ALL).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_most_liked" ->
                     client.getCategories(
                         SearchQuery.Builder()
                             .orderBy(OrderBy.MOST_LIKED).time(TimeOption.ALL).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_random" ->
                     if (safePage == 1) {
-                        client.getRandomRecommend().orEmpty().map { it.toHomeListItem() }
+                        client.getRandomRecommend().toValidHomeListItems()
                     } else {
                         emptyList()
                     }
@@ -229,48 +264,48 @@ class EmbeddedComicDataSource(
                 categoryId == "builtin_doujin" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.DOUJIN).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_single" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.SINGLE).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_short" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.SHORT).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_other" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.OTHER).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_korean" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.KOREAN).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_american" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.AMERICAN).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_cosplay" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.COSPLAY).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_3d" ->
                     client.getCategories(
                         SearchQuery.Builder().category(Category.IMAGE_3D).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId == "builtin_most_images" ->
                     client.getCategories(
                         SearchQuery.Builder()
                             .orderBy(OrderBy.MOST_IMAGES).time(TimeOption.ALL).page(safePage).build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
 
                 categoryId.startsWith("builtin_cat:") -> {
                     val parts = categoryId.split(":")
@@ -283,12 +318,17 @@ class EmbeddedComicDataSource(
                             .time(TimeOption.ALL)
                             .page(safePage)
                             .build()
-                    ).content().orEmpty().map { it.toHomeListItem() }
+                    ).content().toValidHomeListItems()
                 }
 
                 else -> throw IllegalArgumentException("未知首页分类: $categoryId")
             }
         }
+
+    private fun List<JmAlbumMeta>?.toValidHomeListItems(): List<HomeSwiperComicListItemResponse.ListItem> =
+        orEmpty()
+            .filterNot { it.isPlaceholderAlbumMeta() }
+            .map { it.toHomeListItem() }
 
     private fun parseOrderBy(raw: String?, fallback: OrderBy): OrderBy = when (raw) {
         "latest" -> OrderBy.LATEST
@@ -389,9 +429,10 @@ class EmbeddedComicDataSource(
         safeEmbeddedCall("内置 API 获取周刊详情失败") {
             withEmbeddedClient { client ->
                 val detail = client.getWeeklyPicksDetail(categoryId)
+                val validItems = detail.list.orEmpty().filterNot { it.isPlaceholderAlbumMeta() }
                 WeekRecommendComicResponse(
-                    total = detail.list.size,
-                    list = detail.list.map { albumMeta ->
+                    total = validItems.size,
+                    list = validItems.map { albumMeta ->
                         WeekRecommendComicResponse.ListItem(
                             id = albumMeta.id(),
                             author = albumMeta.authors().joinToString(", "),

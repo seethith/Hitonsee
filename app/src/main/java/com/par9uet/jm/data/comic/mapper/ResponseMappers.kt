@@ -10,6 +10,7 @@ import com.par9uet.jm.data.models.Comment
 import com.par9uet.jm.data.models.CommentPage
 import com.par9uet.jm.data.models.HomeComicSwiperItem
 import com.par9uet.jm.data.models.WeekData
+import com.par9uet.jm.data.models.isJmPlaceholderComic
 import com.par9uet.jm.retrofit.model.ComicDetailResponse
 import com.par9uet.jm.retrofit.model.ComicListResponse
 import com.par9uet.jm.retrofit.model.ComicPicListResponse
@@ -129,7 +130,20 @@ internal fun HomeSwiperComicListItemResponse.toHomeComicSwiperItem(): HomeComicS
     return HomeComicSwiperItem(
         id = id,
         title = title,
-        list = content.map { it.toComic() }
+        list = content
+            .filterNot { item ->
+                isJmPlaceholderComic(
+                    id = item.id.toIntOrNull() ?: 0,
+                    name = item.name,
+                    authors = listOf(item.author),
+                    description = item.description,
+                    updateAt = item.update_at.toLong(),
+                )
+            }
+            .map { it.toComic() },
+        type = type.orEmpty().ifBlank { "promote" },
+        slug = slug.orEmpty(),
+        filterVal = filter_val.orEmpty(),
     )
 }
 

@@ -99,6 +99,29 @@ class ComicRepositoryImpl(
         }
     }
 
+    override suspend fun getPromoteSectionPage(
+        section: HomeComicSwiperItem,
+        page: Int,
+    ): NetWorkResult<List<Comic>> {
+        val safePage = page.coerceAtLeast(1)
+        val key = cacheKey("homePromote:${section.id}:${section.type}:${section.slug}:p$safePage")
+        return readCache.getOrFetch(
+            key = key,
+            freshTtlMs = HOME_FRESH_TTL_MS,
+            staleTtlMs = HOME_STALE_TTL_MS,
+            shouldCache = { it.isNotEmpty() },
+        ) {
+            embeddedDataSource.getPromoteMore(
+                id = section.id,
+                title = section.title,
+                type = section.type,
+                slug = section.slug,
+                filterVal = section.filterVal,
+                page = safePage,
+            ).map { items -> items.map { it.toComic() } }
+        }
+    }
+
     override suspend fun getHotTags(): NetWorkResult<List<String>> =
         readCache.getOrFetch(
             key = cacheKey("hotTags"),

@@ -128,6 +128,7 @@ class HomeViewModel(
         val id: String,
         val title: String,
         val content: List<Comic> = emptyList(),
+        val promoteMeta: HomeComicSwiperItem? = null,
     )
 
     data class HomeCategoryLoadState(
@@ -348,15 +349,29 @@ class HomeViewModel(
         val loadKey = "$categoryId|$queryKey|$nextPage"
         if (!activeLoadMoreKeys.add(loadKey)) return
 
+        val promoteMeta = if (isPromoteCategory(categoryId)) {
+            snapshot.categories.firstOrNull { it.id == categoryId }?.promoteMeta
+        } else {
+            null
+        }
+        if (isPromoteCategory(categoryId) && promoteMeta == null) return
+
         val topologyAtStart = homeTopologyGeneration
         updateCategoryState(categoryId, state.copy(isLoadingMore = true))
         viewModelScope.launch {
             try {
-                val result = comicRepository.getEmbeddedHomeCategoryPage(
-                    categoryId = queryKey,
-                    page = nextPage,
-                    forceRefresh = false,
-                )
+                val result = if (promoteMeta != null) {
+                    comicRepository.getPromoteSectionPage(
+                        section = promoteMeta,
+                        page = nextPage,
+                    )
+                } else {
+                    comicRepository.getEmbeddedHomeCategoryPage(
+                        categoryId = queryKey,
+                        page = nextPage,
+                        forceRefresh = false,
+                    )
+                }
                 ensureActive()
                 if (topologyAtStart != homeTopologyGeneration) return@launch
                 if (resolveBackendCategoryKey(categoryId, _homeState.value) != queryKey) return@launch
@@ -387,11 +402,12 @@ class HomeViewModel(
         }
     }
 
-    private fun supportsPagination(categoryId: String): Boolean = categoryId in setOf(
-        CATEGORY_LATEST,
-        CATEGORY_RANKING,
-        CATEGORY_BROWSE,
-    )
+    private fun supportsPagination(categoryId: String): Boolean =
+        isPromoteCategory(categoryId) || categoryId in setOf(
+            CATEGORY_LATEST,
+            CATEGORY_RANKING,
+            CATEGORY_BROWSE,
+        )
 
     internal fun resolveBackendCategoryKey(
         categoryId: String,
@@ -686,11 +702,15 @@ class HomeViewModel(
             applyEmbeddedHome()
             return
         }
+        if (clearRefreshing) {
+            homeCategoryCache.keys.removeAll { it.startsWith(NETWORK_CATEGORY_PREFIX) }
+        }
         val networkInfos = swapFirstTwoHomePages(promoteSections).map { item ->
             HomeCategoryInfo(
                 id = networkCategoryId(item.id),
                 title = item.title,
                 content = item.list,
+                promoteMeta = item,
             )
         }
         val allInfos = networkInfos + EMBEDDED_CATEGORIES
@@ -712,13 +732,29 @@ class HomeViewModel(
             allInfos.firstOrNull { it.id == selected && it.content.isNotEmpty() }
                 ?.let { info ->
                     val existing = newStates[info.id]
-                    newStates[info.id] = existing?.copy(
-                        content = info.content,
-                        isLoading = false,
-                        isRefreshing = if (clearRefreshing) false else existing.isRefreshing,
-                        isError = false,
-                        errorMsg = null,
-                    ) ?: HomeCategoryLoadState(content = info.content)
+                    val keepPaginated = !clearRefreshing && existing != null &&
+                        existing.loadedPage > 1 && existing.content.size > info.content.size
+                    val canPage = info.promoteMeta != null && info.content.size >= MIN_PAGE_SIZE_FOR_MORE
+                    val resolved = if (keepPaginated) {
+                        existing
+                    } else {
+                        existing?.copy(
+                            content = info.content,
+                            isLoading = false,
+                            isRefreshing = if (clearRefreshing) false else existing.isRefreshing,
+                            isLoadingMore = false,
+                            hasMore = canPage,
+                            loadedPage = 1,
+                            isError = false,
+                            errorMsg = null,
+                        ) ?: HomeCategoryLoadState(
+                            content = info.content,
+                            hasMore = canPage,
+                            loadedPage = 1,
+                        )
+                    }
+                    newStates[info.id] = resolved
+                    homeCategoryCache[info.id] = resolved
                 }
         }
         _homeState.value = currentSnapshot.copy(
@@ -759,9 +795,17 @@ class HomeViewModel(
             updateCategoryState(categoryId, cachedState)
             return true
         }
-        val promoteContent = snapshot.categories.firstOrNull { it.id == categoryId }?.content
+        val promoteInfo = snapshot.categories.firstOrNull { it.id == categoryId }
+        val promoteContent = promoteInfo?.content
         if (promoteContent.isNullOrEmpty()) return false
-        updateCategoryState(categoryId, HomeCategoryLoadState(content = promoteContent))
+        val canPage = promoteInfo.promoteMeta != null && promoteContent.size >= MIN_PAGE_SIZE_FOR_MORE
+        val initialState = HomeCategoryLoadState(
+            content = promoteContent,
+            hasMore = canPage,
+            loadedPage = 1,
+        )
+        homeCategoryCache[key] = initialState
+        updateCategoryState(categoryId, initialState)
         return true
     }
 

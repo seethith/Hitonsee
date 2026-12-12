@@ -1,5 +1,6 @@
 package com.par9uet.jm.data.comic.mapper
 
+import com.par9uet.jm.data.models.isJmPlaceholderComic
 import com.par9uet.jm.retrofit.model.ComicDetailRelatedListItemResponse
 import com.par9uet.jm.retrofit.model.ComicDetailResponse
 import com.par9uet.jm.retrofit.model.ComicDetailSeriesListItemResponse
@@ -25,14 +26,16 @@ internal fun JmAlbum.toComicDetailResponse(): ComicDetailResponse {
         actors = actors().orEmpty(),
         works = works().orEmpty(),
         is_favorite = isFavorite,
-        related_list = relatedAlbums().orEmpty().map {
-            ComicDetailRelatedListItemResponse(
-                id = it.id().orEmpty(),
-                name = it.title().orEmpty(),
-                author = it.authors().orEmpty().firstOrNull().orEmpty(),
-                image = it.image().orEmpty(),
-            )
-        },
+        related_list = relatedAlbums().orEmpty()
+            .filterNot { it.isPlaceholderAlbumMeta() }
+            .map {
+                ComicDetailRelatedListItemResponse(
+                    id = it.id().orEmpty(),
+                    name = it.title().orEmpty(),
+                    author = it.authors().orEmpty().firstOrNull().orEmpty(),
+                    image = it.image().orEmpty(),
+                )
+            },
         series = photoMetas().orEmpty().map {
             ComicDetailSeriesListItemResponse(
                 id = it.id().orEmpty(),
@@ -47,12 +50,21 @@ internal fun JmAlbum.toComicDetailResponse(): ComicDetailResponse {
     )
 }
 
+internal fun JmAlbumMeta.isPlaceholderAlbumMeta(): Boolean = isJmPlaceholderComic(
+    id = id()?.toIntOrNull() ?: 0,
+    name = title(),
+    authors = authors().orEmpty(),
+    description = description(),
+)
+
 internal fun JmSearchPage.toComicListResponse(searchContent: String): ComicListResponse {
     return ComicListResponse(
         search_query = searchContent,
         total = totalItems().toString(),
         redirect_aid = null,
-        content = content().orEmpty().map { it.toContentListItem() },
+        content = content().orEmpty()
+            .filterNot { it.isPlaceholderAlbumMeta() }
+            .map { it.toContentListItem() },
     )
 }
 

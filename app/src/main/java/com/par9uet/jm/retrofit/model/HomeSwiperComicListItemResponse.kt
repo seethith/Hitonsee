@@ -4,7 +4,9 @@ class HomeSwiperComicListItemResponse(
     val id: String,
     val title: String,
     val type: String,
-    val content: List<ListItem>
+    val content: List<ListItem>,
+    val slug: String? = null,
+    val filter_val: String? = null,
 ) {
     data class ListItem(
         val id: String,

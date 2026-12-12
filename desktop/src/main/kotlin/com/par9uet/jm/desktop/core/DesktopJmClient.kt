@@ -6,6 +6,7 @@ import com.par9uet.jm.core.network.OfficialApiSignature
 import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.data.models.ComicChapter
 import com.par9uet.jm.data.models.Comment
+import com.par9uet.jm.data.models.isJmPlaceholderComic
 import com.par9uet.jm.image.JM_IMAGE_HOSTS
 import com.par9uet.jm.image.normalizeJmImageHost
 import com.par9uet.jm.network.EXCLUDED_API_DOMAINS
@@ -641,15 +642,18 @@ class DesktopJmClient(
     suspend fun fetchPromoteSections(): Result<List<DesktopPromoteSection>> = withContext(Dispatchers.IO) {
         runCatchingCancellable {
             val list = withApiCall("getPromote") { apiClient.getPromote() }
-            val mapped = list.map { sec ->
-                val comics = sec.content.orEmpty().mapNotNull { mapPromoteComic(it) }
-                DesktopPromoteSection(
-                    id = sec.id.orEmpty(),
-                    title = sec.title.orEmpty().ifBlank { "推荐专区" },
-                    raw = sec,
-                    initialComics = comics,
-                )
-            }.filter { it.initialComics.isNotEmpty() }
+            val mapped = list
+                .filterNot { it.id == "1001" || it.id == "1002" || it.type == "library" || it.type == "novels" }
+                .map { sec ->
+                    val comics = sec.content.orEmpty().mapNotNull { mapPromoteComic(it) }
+                    DesktopPromoteSection(
+                        id = sec.id.orEmpty(),
+                        title = sec.title.orEmpty().ifBlank { "推荐专区" },
+                        raw = sec,
+                        initialComics = comics,
+                    )
+                }
+                .filter { it.initialComics.isNotEmpty() }
             // Match Android HomeViewModel.swapFirstTwoHomePages: put "C108&推荐本本" (index 1) first as default!
             if (mapped.size >= 2) {
                 listOf(mapped[1], mapped[0]) + mapped.drop(2)
@@ -664,7 +668,7 @@ class DesktopJmClient(
             runCatchingCancellable {
                 val res = withApiCall("getPromoteList") { apiClient.getPromoteList(section, page) }
                 DesktopPagedComics(
-                    comics = res.content.orEmpty().map(::mapAlbumMeta),
+                    comics = res.content.orEmpty().mapNotNull(::mapAlbumMetaOrNull),
                     currentPage = res.currentPage,
                     totalPages = res.totalPages.coerceAtLeast(1),
                     totalItems = res.totalItems,
@@ -676,7 +680,7 @@ class DesktopJmClient(
         runCatching {
             val res = withApiCall("getLatest") { apiClient.getLatest(page) }
             DesktopPagedComics(
-                comics = res.content.orEmpty().map(::mapAlbumMeta),
+                comics = res.content.orEmpty().mapNotNull(::mapAlbumMetaOrNull),
                 currentPage = res.currentPage,
                 totalPages = res.totalPages.coerceAtLeast(1),
                 totalItems = res.totalItems,
@@ -687,7 +691,7 @@ class DesktopJmClient(
     suspend fun fetchRandomRecommend(): Result<List<Comic>> = withContext(Dispatchers.IO) {
         runCatching {
             val list = withApiCall("getRandomRecommend") { apiClient.getRandomRecommend() }
-            list.map(::mapAlbumMeta)
+            list.mapNotNull(::mapAlbumMetaOrNull)
         }
     }
 
@@ -731,7 +735,7 @@ class DesktopJmClient(
                 .build()
             val res = withApiCall("getCategories") { apiClient.getCategories(query) }
             DesktopPagedComics(
-                comics = res.content.orEmpty().map(::mapAlbumMeta),
+                comics = res.content.orEmpty().mapNotNull(::mapAlbumMetaOrNull),
                 currentPage = res.currentPage,
                 totalPages = res.totalPages.coerceAtLeast(1),
                 totalItems = res.totalItems,
@@ -758,7 +762,7 @@ class DesktopJmClient(
             val detail = withApiCall("getWeeklyPicksDetail($categoryId)") {
                 apiClient.getWeeklyPicksDetail(categoryId)
             }
-            detail.list.orEmpty().map(::mapAlbumMeta)
+            detail.list.orEmpty().mapNotNull(::mapAlbumMetaOrNull)
         }
     }
 
@@ -887,7 +891,7 @@ class DesktopJmClient(
                 .build()
             val res = withApiCall("search") { apiClient.search(query) }
             DesktopPagedComics(
-                comics = res.content.orEmpty().map(::mapAlbumMeta),
+                comics = res.content.orEmpty().mapNotNull(::mapAlbumMetaOrNull),
                 currentPage = res.currentPage,
                 totalPages = res.totalPages.coerceAtLeast(1),
                 totalItems = res.totalItems,
@@ -1159,6 +1163,18 @@ class DesktopJmClient(
         description = meta.description.orEmpty(),
     )
 
+    private fun mapAlbumMetaOrNull(meta: JmAlbumMeta): Comic? {
+        val comic = mapAlbumMeta(meta)
+        return comic.takeUnless {
+            isJmPlaceholderComic(
+                id = it.id,
+                name = it.name,
+                authors = it.authorList,
+                description = it.description,
+            )
+        }
+    }
+
     private fun mapAlbum(album: JmAlbum): Comic {
         val chapters = album.photoMetas.orEmpty().map { ch ->
             ComicChapter(
@@ -1178,7 +1194,7 @@ class DesktopJmClient(
             roleList = album.actors.orEmpty().filter { it.isNotBlank() },
             workList = album.works.orEmpty().filter { it.isNotBlank() },
             isCollect = album.isFavorite,
-            relateComicList = album.relatedAlbums.orEmpty().map(::mapAlbumMeta),
+            relateComicList = album.relatedAlbums.orEmpty().mapNotNull(::mapAlbumMetaOrNull),
             comicChapterList = chapters,
             seriesId = album.seriesId.orEmpty(),
             price = album.price?.toIntOrNull() ?: 0,
@@ -1206,10 +1222,16 @@ class DesktopJmClient(
         val id = map["id"]?.toString()?.toIntOrNull() ?: return null
         val name = map["name"]?.toString().orEmpty()
         val author = map["author"]?.toString().orEmpty()
+        val description = map["description"]?.toString().orEmpty()
+        val updateAt = map["update_at"]?.toString()?.toLongOrNull()
+        val authors = if (author.isNotBlank()) listOf(author) else emptyList()
+        if (isJmPlaceholderComic(id = id, name = name, authors = authors, description = description, updateAt = updateAt)) {
+            return null
+        }
         return Comic.create(
             id = id,
             name = name,
-            authorList = if (author.isNotBlank()) listOf(author) else emptyList(),
+            authorList = authors,
         )
     }
 
