@@ -629,6 +629,9 @@ class LocalSettingManager(
      */
     @Synchronized
     private fun updateSetting(update: (LocalSetting) -> LocalSetting): Boolean {
+        // Fail closed: never overwrite persisted security/user settings with blank defaults
+        // while initial encrypted load is blocked.
+        if (_securityLoadBlocked.value) return false
         val next = enabledDefaults(update(_localSettingState.value))
         return when (persistence.persist(next)) {
             StorageWriteResult.Success -> {

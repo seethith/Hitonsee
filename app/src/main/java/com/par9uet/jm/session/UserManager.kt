@@ -239,7 +239,12 @@ class UserManager(
      */
     suspend fun establishSessionOnHost(host: String): Boolean {
         val snapshot = currentSessionSnapshot()
-        if (snapshot.accountId <= 0 || snapshot.accountId in connectionMode.localModeAccountIds.value) {
+        val syncRequest = coroutineContext[LocalModeSyncRequest.Key]
+        val verifiedLocalSync = syncRequest?.accountId == snapshot.accountId &&
+            syncRequest.generation == snapshot.generation
+        if (snapshot.accountId <= 0 ||
+            (snapshot.accountId in connectionMode.localModeAccountIds.value && !verifiedLocalSync)
+        ) {
             return false
         }
         return recoverExpiredSession(
@@ -415,79 +420,89 @@ class UserManager(
                 }
             }
 
-            // 只读探活：用共享客户端里恢复出来的 cookie，不产生登录，也不改会话。
-            val probe = if (cookieStorage.isBoundToAccount(snapshot.user.id)) {
-                userRepository.probeActiveSession()
-            } else {
-                // Legacy credentials do not prove which identity owns them; bind once by login.
-                NetWorkResult.Error("已保存会话需要重新验证账号", kind = NetworkErrorKind.Authentication)
-            }
-            coroutineContext.ensureActive()
-            if (!isCurrentSession(snapshot)) return@runInBackground
-
-            when (probe) {
-                is NetWorkResult.Success -> withSessionTransition {
-                    if (!isCurrentSession(snapshot)) return@withSessionTransition
-                    sessionReadinessHolder.set(SessionReadiness.Authenticated)
-                    _userState.update { it.copy(isLoading = false) }
+            try {
+                // 只读探活：用共享客户端里恢复出来的 cookie，不产生登录，也不改会话。
+                val probe = if (cookieStorage.isBoundToAccount(snapshot.user.id)) {
+                    userRepository.probeActiveSession()
+                } else {
+                    // Legacy credentials do not prove which identity owns them; bind once by login.
+                    NetWorkResult.Error("已保存会话需要重新验证账号", kind = NetworkErrorKind.Authentication)
                 }
+                coroutineContext.ensureActive()
+                if (!isCurrentSession(snapshot)) return@runInBackground
 
-                is NetWorkResult.Error -> {
-                    val rejected = probe.sessionRouteRejection
-                    if (rejected?.requestSent == false) {
-                        // A route without stored credentials is prepared by the first authenticated foreground request.
-                        withSessionTransition {
-                            if (!isCurrentSession(snapshot)) return@withSessionTransition
-                            sessionReadinessHolder.set(SessionReadiness.Authenticated)
-                            _userState.update { it.copy(isLoading = false) }
+                when (probe) {
+                    is NetWorkResult.Success -> withSessionTransition {
+                        if (!isCurrentSession(snapshot)) return@withSessionTransition
+                        sessionReadinessHolder.set(SessionReadiness.Authenticated)
+                        _userState.update { it.copy(isLoading = false) }
+                    }
+
+                    is NetWorkResult.Error -> {
+                        val rejected = probe.sessionRouteRejection
+                        if (rejected?.requestSent == false) {
+                            // A route without stored credentials is prepared by the first authenticated foreground request.
+                            withSessionTransition {
+                                if (!isCurrentSession(snapshot)) return@withSessionTransition
+                                sessionReadinessHolder.set(SessionReadiness.Authenticated)
+                                _userState.update { it.copy(isLoading = false) }
+                            }
+                            return@runInBackground
                         }
-                        return@runInBackground
-                    }
-                    if (probe.kind == NetworkErrorKind.Authentication) {
-                        nightLocalModePrompt.recordAuthFailure(snapshot.user.id)
-                    }
-                    if (probe.kind != NetworkErrorKind.Authentication) {
-                        // 临时失败保留缓存身份与已持久化的会话；仍按“已认证”对待，
-                        // 避免收藏等请求在探活失败后一直空等。
+                        if (probe.kind == NetworkErrorKind.Authentication) {
+                            nightLocalModePrompt.recordAuthFailure(snapshot.user.id)
+                        }
+                        if (probe.kind != NetworkErrorKind.Authentication) {
+                            // 临时失败保留缓存身份与已持久化的会话；仍按“已认证”对待，
+                            // 避免收藏等请求在探活失败后一直空等。
+                            withSessionTransition {
+                                if (!isCurrentSession(snapshot)) return@withSessionTransition
+                                sessionReadinessHolder.set(SessionReadiness.Authenticated)
+                                _userState.update {
+                                    it.copy(isError = true, errorMsg = probe.message, isLoading = false)
+                                }
+                            }
+                            return@runInBackground
+                        }
+
+                        // 服务端拒绝当前会话，可尝试恢复；不能据此认定本地凭据失效。
+                        //
+                        // 关键：先把 isLoading 摘掉。refreshRejectedSession() 开头有
+                        // `|| _userState.value.isLoading` 守卫，探活阶段置上的 loading 会让它直接
+                        // 返回 null（表现为「恢复登录被静默跳过」）。
                         withSessionTransition {
-                            if (!isCurrentSession(snapshot)) return@withSessionTransition
-                            sessionReadinessHolder.set(SessionReadiness.Authenticated)
-                            _userState.update {
-                                it.copy(isError = true, errorMsg = probe.message, isLoading = false)
+                            if (isCurrentSession(snapshot)) {
+                                _userState.update { it.copy(isLoading = false) }
                             }
                         }
-                        return@runInBackground
-                    }
-
-                    // 服务端拒绝当前会话，可尝试恢复；不能据此认定本地凭据失效。
-                    //
-                    // 关键：先把 isLoading 摘掉。refreshRejectedSession() 开头有
-                    // `|| _userState.value.isLoading` 守卫，探活阶段置上的 loading 会让它直接
-                    // 返回 null（表现为「恢复登录被静默跳过」）。
-                    withSessionTransition {
-                        if (isCurrentSession(snapshot)) {
-                            _userState.update { it.copy(isLoading = false) }
+                        log("已有会话已失效，改用保存的凭据恢复登录")
+                        val recovery = recoverExpiredSession(
+                            snapshot.user.id,
+                            snapshot.generation,
+                            AuthAttemptOrigin.COLD_START_PROBE,
+                            rejected?.host,
+                        )
+                        coroutineContext.ensureActive()
+                        // 恢复流程已处理 readiness；这里只收尾 loading 和临时失败提示。
+                        // null（账号已变 / 正在登录）不当作错误。
+                        val errorToShow = recovery as? NetWorkResult.Error
+                        withSessionTransition {
+                            if (!isCurrentSession(snapshot)) return@withSessionTransition
+                            _userState.update {
+                                it.copy(
+                                    isLoading = false,
+                                    isError = errorToShow != null,
+                                    errorMsg = errorToShow?.message.orEmpty(),
+                                )
+                            }
                         }
                     }
-                    log("已有会话已失效，改用保存的凭据恢复登录")
-                    val recovery = recoverExpiredSession(
-                        snapshot.user.id,
-                        snapshot.generation,
-                        AuthAttemptOrigin.COLD_START_PROBE,
-                        rejected?.host,
-                    )
-                    coroutineContext.ensureActive()
-                    // 恢复流程已处理 readiness；这里只收尾 loading 和临时失败提示。
-                    // null（账号已变 / 正在登录）不当作错误。
-                    val errorToShow = recovery as? NetWorkResult.Error
-                    withSessionTransition {
-                        if (!isCurrentSession(snapshot)) return@withSessionTransition
-                        _userState.update {
-                            it.copy(
-                                isLoading = false,
-                                isError = errorToShow != null,
-                                errorMsg = errorToShow?.message.orEmpty(),
-                            )
+                }
+            } finally {
+                withContext(NonCancellable) {
+                    loginMutex.withLock {
+                        if (isCurrentSession(snapshot) && _userState.value.isLoading) {
+                            _userState.update { it.copy(isLoading = false) }
                         }
                     }
                 }

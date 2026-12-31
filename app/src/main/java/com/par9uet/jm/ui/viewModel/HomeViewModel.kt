@@ -293,7 +293,7 @@ class HomeViewModel(
                 rankingBoard = board,
             )
         }
-        ensureCategoryLoaded(CATEGORY_RANKING, force = true, clearContent = true)
+        ensureCategoryLoaded(CATEGORY_RANKING, force = false, clearContent = false)
     }
 
     fun selectBrowseFilter(
@@ -311,7 +311,7 @@ class HomeViewModel(
                 browseOrder = order,
             )
         }
-        ensureCategoryLoaded(CATEGORY_BROWSE, force = true, clearContent = true)
+        ensureCategoryLoaded(CATEGORY_BROWSE, force = false, clearContent = false)
     }
 
     fun selectDiscoverMode(mode: HomeDiscoverMode) {
@@ -327,7 +327,7 @@ class HomeViewModel(
                 discoverMode = mode,
             )
         }
-        ensureCategoryLoaded(CATEGORY_DISCOVER, force = true, clearContent = true)
+        ensureCategoryLoaded(CATEGORY_DISCOVER, force = false, clearContent = false)
     }
 
     /** Explicit retry or pull-to-refresh for the currently selected category. */

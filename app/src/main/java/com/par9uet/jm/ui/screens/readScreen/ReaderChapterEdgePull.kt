@@ -192,10 +192,15 @@ internal fun ReaderChapterEdgePullContainer(
         }
     }
 
-    val currentPull = pullOffset.value
-    val isPrevPull = currentPull > 1f
-    val isNextPull = currentPull < -1f
-    val progress = computeChapterPullProgress(currentPull, thresholdPx)
+    val pullDirection by remember {
+        androidx.compose.runtime.derivedStateOf {
+            when {
+                pullOffset.value > 1f -> 1
+                pullOffset.value < -1f -> -1
+                else -> 0
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -206,8 +211,8 @@ internal fun ReaderChapterEdgePullContainer(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer {
-                    // 漫画内容随拉动产生柔和阻尼位移，直观区别于普通滑动
-                    val visualShift = currentPull * 0.55f
+                    // Draw-phase read: dragging edge pull translates the layer without recomposing reader content.
+                    val visualShift = pullOffset.value * 0.55f
                     if (isVertical) {
                         translationY = visualShift
                     } else {
@@ -218,23 +223,25 @@ internal fun ReaderChapterEdgePullContainer(
             content()
         }
 
-        if (isPrevPull || isNextPull) {
+        if (pullDirection != 0) {
+            val isPrevPull = pullDirection > 0
             val hasTarget = if (isPrevPull) hasPreviousChapter else hasNextChapter
+            val progress = computeChapterPullProgress(pullOffset.value, thresholdPx)
             val ready = hasTarget && progress >= 1f
             val indicatorAlignment = when {
                 isVertical && isPrevPull -> Alignment.TopCenter
-                isVertical && isNextPull -> Alignment.BottomCenter
+                isVertical && !isPrevPull -> Alignment.BottomCenter
                 !isRtl && isPrevPull -> Alignment.CenterStart
-                !isRtl && isNextPull -> Alignment.CenterEnd
+                !isRtl && !isPrevPull -> Alignment.CenterEnd
                 isRtl && isPrevPull -> Alignment.CenterEnd
                 else -> Alignment.CenterStart
             }
             val baseIcon = when {
                 !hasTarget -> Icons.Rounded.Remove
                 isVertical && isPrevPull -> Icons.Rounded.ArrowDownward
-                isVertical && isNextPull -> Icons.Rounded.ArrowUpward
+                isVertical && !isPrevPull -> Icons.Rounded.ArrowUpward
                 !isRtl && isPrevPull -> Icons.Rounded.ChevronRight
-                !isRtl && isNextPull -> Icons.Rounded.ChevronLeft
+                !isRtl && !isPrevPull -> Icons.Rounded.ChevronLeft
                 isRtl && isPrevPull -> Icons.Rounded.ChevronLeft
                 else -> Icons.Rounded.ChevronRight
             }

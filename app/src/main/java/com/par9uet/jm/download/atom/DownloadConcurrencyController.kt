@@ -1,8 +1,10 @@
 package com.par9uet.jm.download.atom
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * AIMD (Additive Increase / Multiplicative Decrease) concurrency controller for comic downloads.
@@ -56,7 +58,9 @@ class DownloadConcurrencyController(
         try {
             return block()
         } finally {
-            release()
+            withContext(NonCancellable) {
+                release()
+            }
         }
     }
 
@@ -72,10 +76,12 @@ class DownloadConcurrencyController(
             try {
                 waiter.await()
             } catch (t: Throwable) {
-                lock.withLock {
-                    if (!waiters.remove(waiter)) {
-                        // Already woken before cancellation; pass the slot to the next waiter.
-                        wakeWaitersLocked()
+                withContext(NonCancellable) {
+                    lock.withLock {
+                        if (!waiters.remove(waiter)) {
+                            // Already woken before cancellation; pass the slot to the next waiter.
+                            wakeWaitersLocked()
+                        }
                     }
                 }
                 throw t

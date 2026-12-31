@@ -335,15 +335,28 @@ internal class EmbeddedApiRoutingInterceptor(
             return call to future
         }
 
+        fun awaitOutcome(
+            future: CompletableFuture<HedgedAttemptOutcome>,
+            timeoutMs: Long,
+        ): HedgedAttemptOutcome? {
+            val deadlineNs = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(1L))
+            while (true) {
+                if (chain.call().isCanceled()) throw IOException("API request cancelled")
+                val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - System.nanoTime())
+                if (remainingMs <= 0L) return null
+                try {
+                    return future.get(minOf(remainingMs, 50L), TimeUnit.MILLISECONDS)
+                } catch (_: TimeoutException) {
+                    // Loop to check outer call cancellation promptly.
+                }
+            }
+        }
+
         val (firstCall, firstFuture) = launch(firstHost, 1)
         var secondCall: Call? = null
         var secondFuture: CompletableFuture<HedgedAttemptOutcome>? = null
         try {
-            val early = try {
-                firstFuture.get(hedgeDelayMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS)
-            } catch (_: TimeoutException) {
-                null
-            }
+            val early = awaitOutcome(firstFuture, hedgeDelayMs)
             if (early != null) {
                 if (early.response != null) return HedgedRaceResult(early.response, null)
                 if (early.nonRetryableResponse != null) return HedgedRaceResult(early.nonRetryableResponse, null)
@@ -352,7 +365,11 @@ internal class EmbeddedApiRoutingInterceptor(
                 val (c2, f2) = launch(secondHost, 2)
                 secondCall = c2
                 secondFuture = f2
-                val r2 = f2.get(HEDGE_TOTAL_WAIT_MS, TimeUnit.MILLISECONDS)
+                val r2 = awaitOutcome(f2, HEDGE_TOTAL_WAIT_MS)
+                    ?: run {
+                        c2.cancel()
+                        return HedgedRaceResult(null, EmbeddedApiFailure(EmbeddedApiFailureKind.TIMEOUT, retryable = true))
+                    }
                 if (r2.response != null) return HedgedRaceResult(r2.response, null)
                 if (r2.nonRetryableResponse != null) return HedgedRaceResult(r2.nonRetryableResponse, null)
                 if (r2.throwFailure && r2.failure != null) throw EmbeddedApiException(r2.failure)
@@ -388,9 +405,7 @@ internal class EmbeddedApiRoutingInterceptor(
                 if (err != null) handle(HedgedAttemptOutcome(secondHost, 2, failure = EmbeddedApiFailure(EmbeddedApiFailureKind.TRANSPORT, retryable = true)), firstCall)
                 else handle(res, firstCall)
             }
-            val result = try {
-                winner.get(HEDGE_TOTAL_WAIT_MS, TimeUnit.MILLISECONDS)
-            } catch (_: TimeoutException) {
+            val result = awaitOutcome(winner, HEDGE_TOTAL_WAIT_MS) ?: run {
                 firstCall.cancel()
                 c2.cancel()
                 return HedgedRaceResult(null, EmbeddedApiFailure(EmbeddedApiFailureKind.TIMEOUT, retryable = true))

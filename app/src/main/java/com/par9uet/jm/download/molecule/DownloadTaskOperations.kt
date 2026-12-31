@@ -27,14 +27,24 @@ class DownloadTaskOperations(
 
     suspend fun pauseDownloads(ids: Collection<Int>) {
         val activeIds = ids.filter { downloadComicDao.getById(it)?.status != DownloadStatus.COMPLETE }
-        downloadComicDao.updateStatusByIds(activeIds, DownloadStatus.PAUSED)
+        activeIds.chunked(500).forEach { downloadComicDao.updateStatusByIds(it, DownloadStatus.PAUSED) }
     }
 
-    suspend fun deleteDownloads(ids: Collection<Int>) = downloadComicDao.deleteByIds(ids.toList())
+    suspend fun deleteDownloads(ids: Collection<Int>) {
+        val distinctIds = ids.distinct()
+        distinctIds.forEach { id ->
+            val item = downloadComicDao.getById(id) ?: return@forEach
+            if (item.zipPath.isNotBlank() || item.coverPath.isNotBlank()) {
+                files.delete(item.zipPath, item.coverPath)
+            }
+        }
+        distinctIds.chunked(500).forEach { downloadComicDao.deleteByIds(it) }
+    }
 
     suspend fun invalidateDownloads(ids: Collection<Int>) {
-        downloadComicDao.updateStatusByIds(ids.toList(), DownloadStatus.ERROR)
-        ids.forEach { downloadComicDao.updateProgress(com.par9uet.jm.database.model.UpdateComicProgress(it, 0f)) }
+        val list = ids.distinct()
+        list.chunked(500).forEach { downloadComicDao.updateStatusByIds(it, DownloadStatus.ERROR) }
+        list.forEach { downloadComicDao.updateProgress(com.par9uet.jm.database.model.UpdateComicProgress(it, 0f)) }
     }
 
     suspend fun downloadComic(comic: Comic): DownloadTaskResult? {
@@ -47,7 +57,9 @@ class DownloadTaskOperations(
 
     suspend fun downloadComics(comics: List<Comic>): DownloadTaskResult? {
         if (comics.isEmpty()) return null
-        val existingIds = downloadComicDao.getExistingIds(comics.map { it.id }).toSet()
+        val existingIds = comics.map { it.id }.chunked(500)
+            .flatMap { downloadComicDao.getExistingIds(it) }
+            .toSet()
         val newComics = comics.filterNot { it.id in existingIds }
         if (newComics.isEmpty()) {
             return DownloadTaskResult(message = "所选漫画已在下载列表中")
@@ -68,7 +80,9 @@ class DownloadTaskOperations(
 
     suspend fun downloadChapters(parentComic: Comic, chapters: List<ComicChapter>): DownloadTaskResult? {
         if (chapters.isEmpty()) return null
-        val existingIds = downloadComicDao.getExistingIds(chapters.map { it.id }).toSet()
+        val existingIds = chapters.map { it.id }.chunked(500)
+            .flatMap { downloadComicDao.getExistingIds(it) }
+            .toSet()
         val newChapters = chapters.filterNot { it.id in existingIds }
         if (newChapters.isEmpty()) {
             return DownloadTaskResult(message = "所选章节已在下载列表中")
@@ -148,7 +162,7 @@ class DownloadTaskOperations(
         if (validIds.isEmpty()) {
             return DownloadTaskResult(message = "没有可恢复的下载任务")
         }
-        downloadComicDao.updateStatusByIds(validIds, DownloadStatus.PENDING)
+        validIds.chunked(500).forEach { downloadComicDao.updateStatusByIds(it, DownloadStatus.PENDING) }
         val queuedIds = validIds
         return DownloadTaskResult(queuedIds, "已恢复 ${validIds.size} 个下载任务")
     }
@@ -157,7 +171,7 @@ class DownloadTaskOperations(
         val chapters = downloadComicDao.getByGroupId(groupId)
         val errorIds = chapters.filter { it.status == DownloadStatus.ERROR }.map { it.id }
         if (errorIds.isEmpty()) return null
-        downloadComicDao.updateStatusByIds(errorIds, DownloadStatus.PENDING)
+        errorIds.chunked(500).forEach { downloadComicDao.updateStatusByIds(it, DownloadStatus.PENDING) }
         errorIds.forEach { id ->
             downloadComicDao.updateProgress(
                 com.par9uet.jm.database.model.UpdateComicProgress(id, 0f)

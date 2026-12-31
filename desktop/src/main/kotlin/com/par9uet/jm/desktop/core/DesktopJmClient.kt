@@ -282,9 +282,12 @@ class DesktopJmClient(
     }
 
     private fun isUsableApiResponse(code: Int): Boolean =
-        code in 200..399 || code == 401 || code == 400
+        code in 200..299 || code == 401 || code == 400
 
     private fun captureAvsFromResponse(response: Response) {
+        val path = response.request.url.encodedPath
+        val isAuthMutation = path.equals("/login", ignoreCase = true)
+        if (!isAuthMutation && !activeAvsCookie.isNullOrBlank()) return
         response.headers("Set-Cookie").forEach { header ->
             val avs = header.substringBefore(';').trim()
             if (avs.startsWith("AVS=", ignoreCase = true) && avs.length > 4) {
@@ -450,16 +453,6 @@ class DesktopJmClient(
             .header("Token", OfficialApiSignature.token(ts))
             .header("Tokenparam", OfficialApiSignature.tokenParam(ts))
 
-        // Inject active AVS session cookie across any rotated/rewritten JM API host
-        val avs = activeAvsCookie
-        if (!avs.isNullOrBlank()) {
-            val existingCookie = original.header("Cookie").orEmpty()
-            if (!existingCookie.contains("AVS=", ignoreCase = true)) {
-                val merged = if (existingCookie.isBlank()) "AVS=$avs" else "$existingCookie; AVS=$avs"
-                builder.header("Cookie", merged)
-            }
-        }
-
         // Match Android's EmbeddedOfficialApiRequest: POST FormBody -> MultipartBody.FORM
         val form = original.body as? FormBody
         if (original.method == "POST" && form != null && newUrl.encodedPath != "/tag_block") {
@@ -491,6 +484,21 @@ class DesktopJmClient(
         it.domainManager.setInitialized(true)
     }
 
+    private val avsCookieNetworkInterceptor = Interceptor { chain ->
+        val req = chain.request()
+        val avs = activeAvsCookie
+        if (avs.isNullOrBlank()) {
+            return@Interceptor chain.proceed(req)
+        }
+        val existing = req.header("Cookie").orEmpty()
+        val parts = existing
+            .split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !it.startsWith("AVS=", ignoreCase = true) }
+        val merged = (parts + "AVS=$avs").joinToString("; ")
+        chain.proceed(req.newBuilder().header("Cookie", merged).build())
+    }
+
     private val rawApiHttpClient: OkHttpClient = sdkContext.client.newBuilder()
         .connectionPool(sharedConnectionPool)
         .dispatcher(Dispatcher().apply {
@@ -500,6 +508,7 @@ class DesktopJmClient(
         .dns(dohDns)
         .proxySelector(dynamicProxySelector)
         .apply { interceptors().removeAll { it is RetryAndDomainRedirectInterceptor } }
+        .addNetworkInterceptor(avsCookieNetworkInterceptor)
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(10, TimeUnit.SECONDS)
         .writeTimeout(10, TimeUnit.SECONDS)
@@ -524,8 +533,8 @@ class DesktopJmClient(
         .dns(dohDns)
         .proxySelector(dynamicProxySelector)
         .connectTimeout(3500, TimeUnit.MILLISECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(9, TimeUnit.SECONDS)
+        .readTimeout(6, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .addInterceptor { chain ->
             val req = chain.request().newBuilder()
                 .header("User-Agent", DESKTOP_MOBILE_UA)

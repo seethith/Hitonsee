@@ -28,6 +28,8 @@ class LocalModeExitWorker(
     params: WorkerParameters,
     private val coordinator: LocalModeCoordinator,
 ) : CoroutineWorker(appContext, params) {
+    override suspend fun getForegroundInfo(): ForegroundInfo = foreground("正在准备同步")
+
     override suspend fun doWork(): Result = coroutineScope {
         val accountId = inputData.getInt(ACCOUNT_ID, 0)
         if (accountId <= 0 || !coordinator.isCurrentAccount(accountId)) return@coroutineScope Result.failure()

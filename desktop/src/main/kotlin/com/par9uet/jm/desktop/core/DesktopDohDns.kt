@@ -1,7 +1,9 @@
 package com.par9uet.jm.desktop.core
 
+import com.par9uet.jm.network.DOH_SERVER_CUSTOM
 import com.par9uet.jm.network.DohPacketParser
 import com.par9uet.jm.network.DohServer
+import com.par9uet.jm.network.builtinDohServers
 import com.par9uet.jm.network.resolveDohServer
 import okhttp3.Dispatcher
 import okhttp3.Dns
@@ -11,16 +13,22 @@ import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
  * Pure-JVM DNS-over-HTTPS resolver reusing `:shared-core`'s [DohServer] and [DohPacketParser]:
- * - Connects DIRECT (`Proxy.NO_PROXY`) to domestic DoH endpoints so Windows WinHTTP/WPAD or overseas proxies
- *   never stall DNS queries.
+ * - Connects DIRECT (`Proxy.NO_PROXY`) to domestic built-in DoH endpoints so Windows WinHTTP/WPAD
+ *   never stalls DNS queries; custom overseas DoH endpoints honor the user's configured proxy.
  * - Single-flight deduplication per hostname so 12 concurrent cover loads send only ONE DoH query.
+ * - Automatic failover across built-in domestic DoH providers (Tencent <-> AliDNS); system DNS
+ *   fallback is never cached so poisoned IPs never stick for 30s.
  */
 class DesktopDohDns(
     private val settingsProvider: () -> DesktopSettings,
@@ -33,7 +41,24 @@ class DesktopDohDns(
     private val cache = ConcurrentHashMap<String, CacheEntry>()
     private val inFlightLocks = ConcurrentHashMap<String, Any>()
 
-    private val bootstrapClient: OkHttpClient = OkHttpClient.Builder()
+    private val bootstrapDns = Dns { host ->
+        val candidates = buildList {
+            add(currentServer())
+            addAll(builtinDohServers)
+        }
+        val matched = candidates.firstOrNull { server ->
+            server.bootstrapHost != null &&
+                host.equals(server.bootstrapHost, ignoreCase = true) &&
+                server.bootstrapIps.isNotEmpty()
+        }
+        if (matched != null) {
+            matched.bootstrapIps.map(InetAddress::getByName)
+        } else {
+            Dns.SYSTEM.lookup(host)
+        }
+    }
+
+    private val directBootstrapClient: OkHttpClient = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
         .dispatcher(Dispatcher().apply {
             maxRequests = 32
@@ -42,17 +67,35 @@ class DesktopDohDns(
         .connectTimeout(2, TimeUnit.SECONDS)
         .readTimeout(2, TimeUnit.SECONDS)
         .callTimeout(2500, TimeUnit.MILLISECONDS)
-        .dns { host ->
-            val server = currentServer()
-            if (server.bootstrapHost != null &&
-                host.equals(server.bootstrapHost, ignoreCase = true) &&
-                server.bootstrapIps.isNotEmpty()
-            ) {
-                server.bootstrapIps.map(InetAddress::getByName)
-            } else {
-                Dns.SYSTEM.lookup(host)
+        .dns(bootstrapDns)
+        .build()
+
+    private val customProxySelector = object : ProxySelector() {
+        override fun select(uri: URI?): List<Proxy> {
+            val s = settingsProvider()
+            return when (s.proxyMode) {
+                DesktopProxyMode.NONE -> listOf(Proxy.NO_PROXY)
+                DesktopProxyMode.HTTP -> {
+                    val host = s.proxyHost.trim()
+                    if (host.isBlank() || s.proxyPort !in 1..65535) listOf(Proxy.NO_PROXY)
+                    else listOf(Proxy(Proxy.Type.HTTP, InetSocketAddress(host, s.proxyPort)))
+                }
+                DesktopProxyMode.SOCKS -> {
+                    val host = s.proxyHost.trim()
+                    if (host.isBlank() || s.proxyPort !in 1..65535) listOf(Proxy.NO_PROXY)
+                    else listOf(Proxy(Proxy.Type.SOCKS, InetSocketAddress(host, s.proxyPort)))
+                }
             }
         }
+
+        override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: java.io.IOException?) {
+            DesktopLog.error("DoH", "自定义 DoH 代理连接失败: $uri", ioe)
+        }
+    }
+
+    private val customBootstrapClient: OkHttpClient = directBootstrapClient.newBuilder()
+        .proxy(null)
+        .proxySelector(customProxySelector)
         .build()
 
     fun clearCache() {
@@ -64,6 +107,19 @@ class DesktopDohDns(
         return resolveDohServer(s.dohServerId, "自定义 DoH", s.customDohUrl)
     }
 
+    private fun failoverServers(primary: DohServer): List<DohServer> {
+        val list = ArrayList<DohServer>(4)
+        list += primary
+        // Distinct built-in failover providers (e.g., Tencent <-> AliDNS)
+        val seenEndpoints = mutableSetOf(primary.endpointUrl)
+        for (builtin in builtinDohServers) {
+            if (builtin.id != primary.id && seenEndpoints.add(builtin.endpointUrl)) {
+                list += builtin
+            }
+        }
+        return list
+    }
+
     override fun lookup(hostname: String): List<InetAddress> {
         val settings = settingsProvider()
         if (!settings.dohEnabled) return Dns.SYSTEM.lookup(hostname)
@@ -71,7 +127,8 @@ class DesktopDohDns(
         if (hostname == "localhost" || hostname.all { it.isDigit() || it == '.' || it == ':' }) {
             return Dns.SYSTEM.lookup(hostname)
         }
-        val key = "${currentServer().id}:${hostname.lowercase()}"
+        val primary = currentServer()
+        val key = "${primary.id}:${hostname.lowercase()}"
         val now = System.currentTimeMillis()
         cache[key]?.let { entry ->
             if (entry.expiresAtMs > now && entry.addresses.isNotEmpty()) {
@@ -88,27 +145,29 @@ class DesktopDohDns(
                     return@synchronized entry.addresses
                 }
             }
-            runCatching {
-                val server = currentServer()
-                val records = queryType(server, hostname, DohPacketParser.TYPE_A)
-                if (records.isEmpty()) throw UnknownHostException("DoH 无 A 记录: $hostname")
-                val ttlMs = (records.minOf { it.ttlSeconds }.coerceIn(60L, 1800L)) * 1000L
-                val addresses = records.map { it.address }
-                cache[key] = CacheEntry(addresses, recheckedNow + ttlMs)
-                addresses
-            }.getOrElse { err ->
-                DesktopLog.error("DoH", "解析 $hostname 降级到系统 DNS", err)
-                val fallback = Dns.SYSTEM.lookup(hostname)
-                if (fallback.isNotEmpty()) {
-                    cache[key] = CacheEntry(fallback, recheckedNow + 30_000L)
+            var lastError: Throwable? = null
+            for (server in failoverServers(primary)) {
+                val result = runCatching {
+                    val records = queryType(server, hostname, DohPacketParser.TYPE_A)
+                    if (records.isEmpty()) throw UnknownHostException("DoH 无 A 记录: $hostname")
+                    records
                 }
-                fallback
+                val records = result.getOrNull()
+                if (records != null) {
+                    val ttlMs = (records.minOf { it.ttlSeconds }.coerceIn(60L, 1800L)) * 1000L
+                    val addresses = records.map { it.address }
+                    cache[key] = CacheEntry(addresses, recheckedNow + ttlMs)
+                    return@synchronized addresses
+                }
+                lastError = result.exceptionOrNull()
             }
+            DesktopLog.error("DoH", "所有 DoH 解析 $hostname 均失败，临时回退系统 DNS（不缓存）", lastError)
+            Dns.SYSTEM.lookup(hostname)
         }
     }
 
     private fun queryType(server: DohServer, hostname: String, type: Int) =
-        bootstrapClient.newCall(
+        (if (server.id == DOH_SERVER_CUSTOM) customBootstrapClient else directBootstrapClient).newCall(
             Request.Builder()
                 .url(server.endpointUrl)
                 .header("Accept", "application/dns-message")

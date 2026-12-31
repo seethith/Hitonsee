@@ -7,9 +7,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 
@@ -44,30 +46,40 @@ class DesktopDownloadManager(
     private val _tasks = MutableStateFlow<List<DesktopDownloadTask>>(emptyList())
     val tasks: StateFlow<List<DesktopDownloadTask>> = _tasks.asStateFlow()
 
+    private val queueLock = Any()
+    private var workerRunning = false
     private var workerJob: Job? = null
+
+    fun close() {
+        scope.cancel()
+    }
 
     fun enqueueComic(comic: Comic, chapters: List<ComicChapter>? = null) {
         val targetChapters = chapters?.takeIf { it.isNotEmpty() }
             ?: comic.comicChapterList.takeIf { it.isNotEmpty() }
             ?: listOf(ComicChapter(id = comic.id, name = "全一话"))
 
-        val existingIds = _tasks.value.map { it.id }.toSet()
-        val newTasks = targetChapters.mapNotNull { ch ->
-            val taskId = "${comic.id}_${ch.id}"
-            if (taskId in existingIds) null
-            else DesktopDownloadTask(
-                id = taskId,
-                comicId = comic.id,
-                comicTitle = comic.name,
-                authors = comic.authorList,
-                tags = comic.tagList,
-                chapterId = ch.id,
-                chapterName = ch.name,
-            )
+        var addedCount = 0
+        _tasks.update { current ->
+            val existingIds = current.map { it.id }.toSet()
+            val newTasks = targetChapters.mapNotNull { ch ->
+                val taskId = "${comic.id}_${ch.id}"
+                if (taskId in existingIds) null
+                else DesktopDownloadTask(
+                    id = taskId,
+                    comicId = comic.id,
+                    comicTitle = comic.name,
+                    authors = comic.authorList,
+                    tags = comic.tagList,
+                    chapterId = ch.id,
+                    chapterName = ch.name,
+                )
+            }
+            addedCount = newTasks.size
+            if (newTasks.isEmpty()) current else current + newTasks
         }
-        if (newTasks.isEmpty()) return
-        _tasks.value = _tasks.value + newTasks
-        DesktopLog.info("Download", "已加入 ${newTasks.size} 个下载任务: ${comic.name}")
+        if (addedCount == 0) return
+        DesktopLog.info("Download", "已加入 $addedCount 个下载任务: ${comic.name}")
         pumpQueue()
     }
 
@@ -89,31 +101,37 @@ class DesktopDownloadManager(
     }
 
     fun cancelTask(taskId: String) {
-        _tasks.value = _tasks.value.filterNot { it.id == taskId }
+        _tasks.update { current -> current.filterNot { it.id == taskId } }
     }
 
     fun pauseAll() {
-        _tasks.value = _tasks.value.map {
-            if (it.status == DownloadTaskStatus.PENDING || it.status == DownloadTaskStatus.DOWNLOADING) {
-                it.copy(status = DownloadTaskStatus.PAUSED)
-            } else it
+        _tasks.update { current ->
+            current.map {
+                if (it.status == DownloadTaskStatus.PENDING || it.status == DownloadTaskStatus.DOWNLOADING) {
+                    it.copy(status = DownloadTaskStatus.PAUSED)
+                } else it
+            }
         }
     }
 
     fun resumeAll() {
-        _tasks.value = _tasks.value.map {
-            if (it.status == DownloadTaskStatus.PAUSED || it.status == DownloadTaskStatus.FAILED) {
-                it.copy(status = DownloadTaskStatus.PENDING, error = "")
-            } else it
+        _tasks.update { current ->
+            current.map {
+                if (it.status == DownloadTaskStatus.PAUSED || it.status == DownloadTaskStatus.FAILED) {
+                    it.copy(status = DownloadTaskStatus.PENDING, error = "")
+                } else it
+            }
         }
         pumpQueue()
     }
 
     fun clearCompletedAndFailed() {
-        _tasks.value = _tasks.value.filter {
-            it.status == DownloadTaskStatus.PENDING ||
-                it.status == DownloadTaskStatus.DOWNLOADING ||
-                it.status == DownloadTaskStatus.PAUSED
+        _tasks.update { current ->
+            current.filter {
+                it.status == DownloadTaskStatus.PENDING ||
+                    it.status == DownloadTaskStatus.DOWNLOADING ||
+                    it.status == DownloadTaskStatus.PAUSED
+            }
         }
     }
 
@@ -124,17 +142,41 @@ class DesktopDownloadManager(
         File(File(storage.downloadDir(), "JM$comicId"), "cover.jpg")
 
     private fun pumpQueue() {
-        if (workerJob?.isActive == true) return
-        workerJob = scope.launch {
-            while (true) {
-                val next = _tasks.value.firstOrNull { it.status == DownloadTaskStatus.PENDING } ?: break
-                executeTask(next)
+        synchronized(queueLock) {
+            if (workerRunning) return
+            workerRunning = true
+            workerJob = scope.launch {
+                try {
+                    while (true) {
+                        val next = synchronized(queueLock) {
+                            val candidate = _tasks.value.firstOrNull { it.status == DownloadTaskStatus.PENDING }
+                            if (candidate == null) {
+                                workerRunning = false
+                            }
+                            candidate
+                        } ?: break
+                        executeTask(next)
+                    }
+                } finally {
+                    synchronized(queueLock) {
+                        workerRunning = false
+                    }
+                }
             }
         }
     }
 
     private suspend fun executeTask(task: DesktopDownloadTask) {
-        updateTask(task.id) { it.copy(status = DownloadTaskStatus.DOWNLOADING, error = "") }
+        var started = false
+        updateTask(task.id) {
+            if (it.status == DownloadTaskStatus.PENDING) {
+                started = true
+                it.copy(status = DownloadTaskStatus.DOWNLOADING, error = "")
+            } else {
+                it
+            }
+        }
+        if (!started) return
         try {
             val comicDir = File(storage.downloadDir(), "JM${task.comicId}").apply { mkdirs() }
             val coverFile = File(comicDir, "cover.jpg")
@@ -144,7 +186,11 @@ class DesktopDownloadManager(
 
             val chapterData = client.fetchChapter(task.chapterId).getOrThrow()
             val pages = chapterData.pages
-            updateTask(task.id) { it.copy(totalPages = pages.size, completedPages = 0) }
+            updateTask(task.id) {
+                if (it.status == DownloadTaskStatus.DOWNLOADING) {
+                    it.copy(totalPages = pages.size, completedPages = 0)
+                } else it
+            }
 
             val chDir = File(comicDir, "ch_${task.chapterId}").apply { mkdirs() }
             val savedFiles = mutableListOf<String>()
@@ -162,7 +208,16 @@ class DesktopDownloadManager(
                     outFile.writeBytes(bytes)
                 }
                 savedFiles += fileName
-                updateTask(task.id) { it.copy(completedPages = index + 1) }
+                updateTask(task.id) {
+                    if (it.status == DownloadTaskStatus.DOWNLOADING) {
+                        it.copy(completedPages = index + 1)
+                    } else it
+                }
+            }
+
+            val currentBeforeComplete = _tasks.value.firstOrNull { it.id == task.id }
+            if (currentBeforeComplete == null || currentBeforeComplete.status == DownloadTaskStatus.PAUSED) {
+                return
             }
 
             val existing = storage.downloads.value.firstOrNull { it.comicId == task.comicId }
@@ -182,22 +237,30 @@ class DesktopDownloadManager(
                     chapters = mergedChapters,
                 )
             )
-            updateTask(task.id) { it.copy(status = DownloadTaskStatus.COMPLETED) }
+            updateTask(task.id) {
+                if (it.status == DownloadTaskStatus.DOWNLOADING) {
+                    it.copy(status = DownloadTaskStatus.COMPLETED)
+                } else it
+            }
             DesktopLog.info("Download", "下载完成: ${task.comicTitle} - ${task.chapterName} (${savedFiles.size} 页)")
         } catch (ce: CancellationException) {
             throw ce
         } catch (t: Throwable) {
             DesktopLog.error("Download", "下载失败: ${task.comicTitle}", t)
             updateTask(task.id) {
-                it.copy(
-                    status = DownloadTaskStatus.FAILED,
-                    error = t.message ?: t.javaClass.simpleName,
-                )
+                if (it.status == DownloadTaskStatus.PAUSED) {
+                    it
+                } else {
+                    it.copy(
+                        status = DownloadTaskStatus.FAILED,
+                        error = t.message ?: t.javaClass.simpleName,
+                    )
+                }
             }
         }
     }
 
     private fun updateTask(taskId: String, transform: (DesktopDownloadTask) -> DesktopDownloadTask) {
-        _tasks.value = _tasks.value.map { if (it.id == taskId) transform(it) else it }
+        _tasks.update { current -> current.map { if (it.id == taskId) transform(it) else it } }
     }
 }

@@ -104,6 +104,7 @@ internal class JmImageHostHealthStore(
     @Synchronized
     override fun registerHost(rawHost: String?): Boolean {
         val host = normalizeJmImageHost(rawHost) ?: return false
+        registerDynamicJmImageHost(host)
         if (host in staticHosts || host in configuredHosts) return false
         if (allHostsLocked().size >= maxHosts.coerceAtLeast(1)) return false
         configuredHosts += host

@@ -115,10 +115,21 @@ internal class EmbeddedDomainPinning(
             (it.retryAfter <= time || (includeGlobalCooldown && !it.hasServerHold(time))) &&
                 (endpoint?.let(it.endpointFailures::get)?.retryAfter ?: 0L) <= time
         }
+        val bestReadyCost = ready
+            .filter { it.lastSuccessAt != null }
+            .minOfOrNull { it.peakEwmaCost(time) }
+        val preferredForEndpoint = endpoint?.let(endpointPreferred::get)?.takeIf { host ->
+            val line = lines[host] ?: return@takeIf false
+            if (bestReadyCost == null) true
+            else {
+                val cost = line.peakEwmaCost(time)
+                cost <= (bestReadyCost * 2.0).coerceAtLeast(bestReadyCost + 500.0)
+            }
+        }
         return ready.sortedWith(
             compareByDescending<EmbeddedApiLine> { it.host == manual }
-                .thenByDescending { endpoint != null && it.host == endpointPreferred[endpoint] }
-                .thenByDescending { it.lastSuccessAt != null && it.lastFailure == null }
+                .thenByDescending { preferredForEndpoint != null && it.host == preferredForEndpoint }
+                .thenByDescending { it.lastSuccessAt != null && it.failures == 0 }
                 .thenBy { line ->
                     val rawCost = line.peakEwmaCost(time)
                     if (line.host == preferred) (rawCost - PEAK_EWMA_PREFERRED_HYSTERESIS_MS).coerceAtLeast(0.0) else rawCost
@@ -268,6 +279,7 @@ internal class EmbeddedDomainPinning(
             val retryAt = time + failure.retryAfterMillis.coerceAtMost(Long.MAX_VALUE - time)
             val nextError = decayEwma(old.errorEwma, old.lastSampleAt, 1.0, time)
             if (endpoint != null) {
+                if (endpointPreferred[endpoint] == host) endpointPreferred.remove(endpoint)
                 lines[host] = old.copy(
                     endpointFailures = old.endpointFailures + (
                         endpoint to EmbeddedApiEndpointFailure(failure, maxOf(retryAt, endpointHold?.retryAfter ?: 0L), time)
@@ -276,6 +288,7 @@ internal class EmbeddedDomainPinning(
                     lastSampleAt = time,
                 )
             } else {
+                endpointPreferred.values.removeAll { it == host }
                 lines[host] = old.copy(
                     retryAfter = maxOf(old.retryAfter, retryAt),
                     failedAt = time,
@@ -286,6 +299,7 @@ internal class EmbeddedDomainPinning(
             }
         } else if (endpoint != null && failure.isEndpointFailure() && endpointHold == null) {
             // A failing favorite, album or forum handler says little about other endpoints on the same host.
+            if (endpointPreferred[endpoint] == host) endpointPreferred.remove(endpoint)
             val nextError = decayEwma(old.errorEwma, old.lastSampleAt, 1.0, time)
             lines[host] = old.copy(
                 endpointFailures = old.endpointFailures + (
@@ -297,6 +311,7 @@ internal class EmbeddedDomainPinning(
         } else if (endpointHold != null || globalHold) {
             // A late response from a request sent before the deadline cannot replace a server hold.
         } else if (failure.kind == EmbeddedApiFailureKind.ENDPOINT) {
+            if (endpoint != null && endpointPreferred[endpoint] == host) endpointPreferred.remove(endpoint)
             lines[host] = old.copy(lastFailure = failure, errorEwma = decayEwma(old.errorEwma, old.lastSampleAt, 1.0, time), lastSampleAt = time)
         } else if (failure.kind == EmbeddedApiFailureKind.EMPTY_IMAGES) {
             // Even corroborated missing pages are endpoint/ID-specific.
@@ -304,6 +319,7 @@ internal class EmbeddedDomainPinning(
         } else if (failure.retryable &&
             !(probe && old.lastSuccessAt != null && old.lastSuccessAt > time - latencyMs)
         ) {
+            endpointPreferred.values.removeAll { it == host }
             val streak = (old.failures + 1).coerceAtMost(MAX_BACKOFF_STEP)
             val backoffMs = (BASE_COOLDOWN_MS shl (streak - 1)).coerceAtMost(MAX_GLOBAL_COOLDOWN_MS)
             lines[host] = old.copy(

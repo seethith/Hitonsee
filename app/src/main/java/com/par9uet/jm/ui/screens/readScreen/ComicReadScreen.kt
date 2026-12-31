@@ -174,13 +174,6 @@ fun ComicReadScreen(
         currentIndexState = next
         targetIndex = next
         comicReadViewModel.decodeIndex(next, context)
-        readerScope.launch {
-            if (readMode == READ_MODE_SCROLL) {
-                lazyListState.animateScrollToItem(next)
-            } else {
-                pagerState.animateScrollToPage(next)
-            }
-        }
     }
 
     fun navigateToChapter(chapter: ComicChapter?, fromBeginning: Boolean = false) {
@@ -420,10 +413,15 @@ fun ComicReadScreen(
             else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
     }
-    DisposableEffect(context) {
+    val windowOwner = remember { Any() }
+    DisposableEffect(context, windowOwner) {
+        activeReaderWindowOwner.set(windowOwner)
         val activity = context.findActivity()
         val window = activity?.window
         onDispose {
+            // During chapter-to-chapter NavHost transition the new chapter mounts before the old
+            // chapter disposes; only reset shared window state if no newer chapter took ownership.
+            if (!activeReaderWindowOwner.compareAndSet(windowOwner, null)) return@onDispose
             window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             if (window != null) {
                 val attrs = window.attributes
@@ -437,10 +435,11 @@ fun ComicReadScreen(
 
     // 音量键翻页：仅在阅读器前台、未打开弹窗且开关开启时接管音量键。
     val latestStepPage by rememberUpdatedState(::stepPageByVolumeKey)
-    DisposableEffect(context, readerSettings.volumeKeyTurnEnabled, hasModalOpen, size) {
+    val volumeKeyOwner = remember { Any() }
+    DisposableEffect(context, volumeKeyOwner, readerSettings.volumeKeyTurnEnabled, hasModalOpen, size) {
         val mainActivity = context.findActivity() as? MainActivity
         if (mainActivity != null && readerSettings.volumeKeyTurnEnabled && !hasModalOpen && size > 0) {
-            mainActivity.setVolumeKeyHandler { event ->
+            mainActivity.setVolumeKeyHandler(volumeKeyOwner) { event ->
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_VOLUME_DOWN -> {
                         if (event.action == KeyEvent.ACTION_DOWN) latestStepPage(1)
@@ -456,10 +455,10 @@ fun ComicReadScreen(
                 }
             }
         } else {
-            mainActivity?.setVolumeKeyHandler(null)
+            mainActivity?.clearVolumeKeyHandler(volumeKeyOwner)
         }
         onDispose {
-            mainActivity?.setVolumeKeyHandler(null)
+            mainActivity?.clearVolumeKeyHandler(volumeKeyOwner)
         }
     }
 
@@ -1025,6 +1024,8 @@ private fun ChapterPickerDialog(
         }
     }
 }
+
+private val activeReaderWindowOwner = java.util.concurrent.atomic.AtomicReference<Any?>(null)
 
 private tailrec fun android.content.Context.findActivity(): Activity? = when (this) {
     is Activity -> this

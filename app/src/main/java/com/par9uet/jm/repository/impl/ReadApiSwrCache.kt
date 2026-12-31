@@ -29,6 +29,7 @@ class ReadApiSwrCache(
     )
 
     private val lock = Any()
+    private var generation = 0L
     private val entries = object : LinkedHashMap<String, Entry>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean =
             size > maxEntries
@@ -49,8 +50,10 @@ class ReadApiSwrCache(
         var triggerRefresh = false
         var existingFlight: Deferred<NetWorkResult<Any>>? = null
         var ownedDeferred: CompletableDeferred<NetWorkResult<Any>>? = null
+        var requestGeneration = 0L
 
         synchronized(lock) {
+            requestGeneration = generation
             val cached = entries[key]
             if (cached != null) {
                 val age = (now - cached.storedAtMs).coerceAtLeast(0L)
@@ -70,15 +73,20 @@ class ReadApiSwrCache(
             if (flight != null && flight.isActive) {
                 existingFlight = flight
             } else if (backgroundScope != null) {
+                val capturedGen = requestGeneration
                 val shared = backgroundScope.async {
                     try {
                         val result = fetcher()
                         if (result is NetWorkResult.Success && shouldCache(result.data)) {
-                            putEntry(key, result.data, freshTtlMs, staleTtlMs)
+                            putEntry(key, result.data, freshTtlMs, staleTtlMs, capturedGen)
                         }
                         result as NetWorkResult<Any>
                     } finally {
-                        synchronized(lock) { inFlight.remove(key) }
+                        synchronized(lock) {
+                            if (inFlight[key] === coroutineContext[kotlinx.coroutines.Job]) {
+                                inFlight.remove(key)
+                            }
+                        }
                     }
                 }
                 inFlight[key] = shared
@@ -93,11 +101,12 @@ class ReadApiSwrCache(
         val hit = staleHit
         if (hit != null) {
             if (triggerRefresh) {
+                val capturedGen = requestGeneration
                 backgroundScope?.launch {
                     try {
                         val result = fetcher()
                         if (result is NetWorkResult.Success && shouldCache(result.data)) {
-                            putEntry(key, result.data, freshTtlMs, staleTtlMs)
+                            putEntry(key, result.data, freshTtlMs, staleTtlMs, capturedGen)
                         }
                     } catch (cancelled: CancellationException) {
                         throw cancelled
@@ -119,7 +128,7 @@ class ReadApiSwrCache(
         return try {
             val result = fetcher()
             if (result is NetWorkResult.Success && shouldCache(result.data)) {
-                putEntry(key, result.data, freshTtlMs, staleTtlMs)
+                putEntry(key, result.data, freshTtlMs, staleTtlMs, requestGeneration)
             }
             owned.complete(result as NetWorkResult<Any>)
             result
@@ -138,27 +147,46 @@ class ReadApiSwrCache(
 
     fun invalidate(key: String) {
         synchronized(lock) {
+            generation++
             entries.remove(key)
+            inFlight.remove(key)
+            refreshing.remove(key)
         }
     }
 
     fun invalidateMatching(predicate: (String) -> Boolean) {
         synchronized(lock) {
+            generation++
             val iterator = entries.keys.iterator()
             while (iterator.hasNext()) {
                 if (predicate(iterator.next())) iterator.remove()
             }
+            val flightIter = inFlight.keys.iterator()
+            while (flightIter.hasNext()) {
+                if (predicate(flightIter.next())) flightIter.remove()
+            }
+            refreshing.removeAll(predicate)
         }
     }
 
     fun clear() {
         synchronized(lock) {
+            generation++
             entries.clear()
+            inFlight.clear()
+            refreshing.clear()
         }
     }
 
-    private fun putEntry(key: String, value: Any, freshTtlMs: Long, staleTtlMs: Long) {
+    private fun putEntry(
+        key: String,
+        value: Any,
+        freshTtlMs: Long,
+        staleTtlMs: Long,
+        expectedGeneration: Long,
+    ) {
         synchronized(lock) {
+            if (expectedGeneration != generation) return
             entries[key] = Entry(
                 value = value,
                 storedAtMs = nowMillis(),

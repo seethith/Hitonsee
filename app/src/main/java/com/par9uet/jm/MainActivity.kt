@@ -51,13 +51,27 @@ class MainActivity : ComponentActivity() {
      */
     private var onWindowFocusLost: (() -> Unit)? = null
     private var volumeKeyHandler: ((KeyEvent) -> Boolean)? = null
+    private var volumeKeyHandlerOwner: Any? = null
 
     fun setOnWindowFocusLostListener(listener: (() -> Unit)?) {
         onWindowFocusLost = listener
     }
 
     fun setVolumeKeyHandler(handler: ((KeyEvent) -> Boolean)?) {
+        volumeKeyHandlerOwner = null
         volumeKeyHandler = handler
+    }
+
+    fun setVolumeKeyHandler(owner: Any, handler: (KeyEvent) -> Boolean) {
+        volumeKeyHandlerOwner = owner
+        volumeKeyHandler = handler
+    }
+
+    fun clearVolumeKeyHandler(owner: Any) {
+        if (volumeKeyHandlerOwner === owner) {
+            volumeKeyHandlerOwner = null
+            volumeKeyHandler = null
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {

@@ -13,7 +13,7 @@ import com.par9uet.jm.BuildConfig
 
 /** CDN/元数据共享连接池：各客户端可独立 Dispatcher，但共用 TLS/HTTP2 连接。 */
 fun createCdnConnectionPool(): ConnectionPool =
-    ConnectionPool(maxIdleConnections = 10, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES)
+    ConnectionPool(maxIdleConnections = 32, keepAliveDuration = 5, timeUnit = TimeUnit.MINUTES)
 
 /** HTTP 响应缓存（ETag/304）。阅读页自研磁盘缓存，不挂此 Cache。 */
 fun createHttpCache(directory: File, maxBytes: Long): Cache {

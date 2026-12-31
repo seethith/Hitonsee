@@ -47,20 +47,24 @@ internal fun registerDefaultNetworkChanges(context: Context, onChanged: () -> Un
 
 private data class NetworkPath(
     val interfaceName: String?,
-    val addresses: Set<LinkAddress>,
-    val routes: Set<RouteInfo>,
+    val hasIpv4: Boolean,
+    val hasIpv6: Boolean,
+    val defaultGateways: Set<InetAddress?>,
     val dnsServers: List<InetAddress>,
     val privateDnsActive: Boolean,
     val privateDnsName: String?,
     val proxy: ProxyInfo?,
 ) {
     constructor(properties: LinkProperties) : this(
-        properties.interfaceName,
-        properties.linkAddresses.toSet(),
-        properties.routes.toSet(),
-        properties.dnsServers.toList(),
-        properties.isPrivateDnsActive,
-        properties.privateDnsServerName,
-        properties.httpProxy,
+        interfaceName = properties.interfaceName,
+        hasIpv4 = properties.linkAddresses.any { it.address is java.net.Inet4Address },
+        hasIpv6 = properties.linkAddresses.any { it.address is java.net.Inet6Address },
+        // Compare default-route gateways rather than volatile SLAAC/privacy IPv6 addresses,
+        // so routine IPv6 temporary address rotations never wipe DoH caches and connection pools.
+        defaultGateways = properties.routes.filter { it.isDefaultRoute }.map { it.gateway }.toSet(),
+        dnsServers = properties.dnsServers.toList(),
+        privateDnsActive = properties.isPrivateDnsActive,
+        privateDnsName = properties.privateDnsServerName,
+        proxy = properties.httpProxy,
     )
 }

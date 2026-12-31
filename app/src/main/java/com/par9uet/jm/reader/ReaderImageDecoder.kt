@@ -17,10 +17,78 @@ internal data class DecodedReaderImage(
 
 private const val MAX_SOURCE_PIXELS = 80_000_000L
 
-/** Performs a cheap format/bounds check before a temporary source becomes durable cache. */
+/** Performs a cheap format/bounds + tail-marker integrity check before a temporary source becomes durable cache. */
 internal fun validateReaderSourceFile(file: File): Pair<Int, Int> {
     require(file.isFile && file.length() in 1..READER_MAX_SOURCE_BYTES) { "图片源文件无效" }
+    validateImageContainerTail(file)
     return readBounds(file)
+}
+
+/**
+ * Rejects obviously truncated JPEG/PNG/WebP downloads so Android's permissive BitmapFactory
+ * never caches half-grey broken pages into durable disk cache.
+ */
+private fun validateImageContainerTail(file: File) {
+    val length = file.length()
+    if (length < 12L) return
+    java.io.RandomAccessFile(file, "r").use { raf ->
+        val header = ByteArray(12)
+        raf.readFully(header)
+        val b0 = header[0].toInt() and 0xFF
+        val b1 = header[1].toInt() and 0xFF
+        val b2 = header[2].toInt() and 0xFF
+        val b3 = header[3].toInt() and 0xFF
+
+        // JPEG: SOI (FF D8) must have EOI (FF D9) near the end of the file
+        if (b0 == 0xFF && b1 == 0xD8) {
+            val tailLen = min(length, 64L).toInt()
+            val tail = ByteArray(tailLen)
+            raf.seek(length - tailLen)
+            raf.readFully(tail)
+            var foundEoi = false
+            for (i in 0 until tailLen - 1) {
+                if ((tail[i].toInt() and 0xFF) == 0xFF && (tail[i + 1].toInt() and 0xFF) == 0xD9) {
+                    foundEoi = true
+                    break
+                }
+            }
+            require(foundEoi) { "JPEG 图片数据不完整" }
+            return
+        }
+
+        // PNG: 89 50 4E 47 must contain IEND near the end of the file
+        if (b0 == 0x89 && b1 == 0x50 && b2 == 0x4E && b3 == 0x47) {
+            val tailLen = min(length, 32L).toInt()
+            val tail = ByteArray(tailLen)
+            raf.seek(length - tailLen)
+            raf.readFully(tail)
+            var foundIend = false
+            for (i in 0..tailLen - 4) {
+                if (tail[i] == 'I'.code.toByte() &&
+                    tail[i + 1] == 'E'.code.toByte() &&
+                    tail[i + 2] == 'N'.code.toByte() &&
+                    tail[i + 3] == 'D'.code.toByte()
+                ) {
+                    foundIend = true
+                    break
+                }
+            }
+            require(foundIend) { "PNG 图片数据不完整" }
+            return
+        }
+
+        // WebP: RIFF <u32le size> WEBP — actual file must cover declared RIFF payload
+        if (b0 == 'R'.code && b1 == 'I'.code && b2 == 'F'.code && b3 == 'F'.code &&
+            header[8] == 'W'.code.toByte() && header[9] == 'E'.code.toByte() &&
+            header[10] == 'B'.code.toByte() && header[11] == 'P'.code.toByte()
+        ) {
+            val declaredPayload = (header[4].toLong() and 0xFF) or
+                ((header[5].toLong() and 0xFF) shl 8) or
+                ((header[6].toLong() and 0xFF) shl 16) or
+                ((header[7].toLong() and 0xFF) shl 24)
+            require(length >= declaredPayload + 8L) { "WebP 图片数据不完整" }
+        }
+    }
 }
 
 internal fun decodeReaderRawFile(

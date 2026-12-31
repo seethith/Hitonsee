@@ -131,7 +131,7 @@ internal fun normalizePersisted(savedJson: String, saved: LocalSetting): LocalSe
             appLockEnabled = appLock.enabled,
             appLockUnlockMode = appLock.unlockMode,
             colorPalettePreset = if (savedJson.hasField("colorPalettePreset")) {
-                saved.colorPalettePreset
+                (saved.colorPalettePreset as String?).orEmpty().ifBlank { COLOR_PALETTE_PRESET_DEFAULT }
             } else {
                 COLOR_PALETTE_PRESET_DEFAULT
             },
@@ -142,9 +142,9 @@ internal fun normalizePersisted(savedJson: String, saved: LocalSetting): LocalSe
             // DoH 默认启用，但仅对从未持久化过选择的用户生效；显式关闭在重启后保留。
             dohEnabled = saved.dohEnabled,
             dohAutoStart = saved.dohAutoStart,
-            dohServerId = saved.dohServerId.ifBlank { "tencent" },
-            dohCustomServerName = saved.dohCustomServerName,
-            dohCustomServerUrl = saved.dohCustomServerUrl,
+            dohServerId = (saved.dohServerId as String?).orEmpty().ifBlank { "tencent" },
+            dohCustomServerName = (saved.dohCustomServerName as String?).orEmpty(),
+            dohCustomServerUrl = (saved.dohCustomServerUrl as String?).orEmpty(),
             dohUseDeviceCertificates = saved.dohUseDeviceCertificates,
             dohPreferIpv6 = saved.dohPreferIpv6,
             // 历史字段仅随备份透传，不再驱动 Coil；活路径是 cacheBudgetMb。

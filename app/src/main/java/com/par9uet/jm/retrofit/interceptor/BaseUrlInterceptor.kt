@@ -74,7 +74,9 @@ class BaseUrlInterceptor(
             try {
                 val response = chain.proceed(request)
                 val elapsedMs = java.util.concurrent.TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
-                if (response.isSuccessful) {
+                val contentType = response.header("Content-Type").orEmpty().lowercase()
+                val looksLikeHtmlHijack = contentType.contains("text/html")
+                if (response.isSuccessful && !looksLikeHtmlHijack) {
                     onEndpointOutcome(host, elapsedMs, true)
                     return response
                 }

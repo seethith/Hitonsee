@@ -133,7 +133,8 @@ internal class FavoriteLocalQueryStore(
     override suspend fun getComics(accountId: Int, albumIds: Collection<Int>): List<Comic> {
         val requestedIds = albumIds.distinct()
         if (accountId <= 0 || requestedIds.isEmpty()) return emptyList()
-        val comicsById = comicDao.getByIds(accountId, requestedIds).associateBy { it.albumId }
+        val comicsById = requestedIds.chunked(500).flatMap { comicDao.getByIds(accountId, it) }
+            .associateBy { it.albumId }
         return requestedIds.mapNotNull { comicsById[it]?.toComic() }
     }
 

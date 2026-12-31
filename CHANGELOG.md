@@ -1,5 +1,37 @@
 # Changelog
 
+## v1.3.0
+
+三端（Android / macOS / Windows）底层稳定性、弱网加载与阅读器流畅度全面加固版本：
+
+### 三端共享（`:shared-core`）
+- **动态图床域名归一化**：新增动态图床域名登记与识别能力，使 `/setting` 下发的动态 `img_host` 与内置图床共享同一逻辑缓存键，切线不再重复缓存
+
+### Android 端
+- **免代理弱网与网络层深度止血**：
+  - 修复 `DefaultNetworkChanges` 因 IPv6 隐私临时地址周期性轮换误判切网的问题，不再无故清空 DoH 缓存、连接池与测速路由表
+  - 共享 CDN 连接池 `maxIdleConnections` 从 `10` 扩容至 `32`，阅读器客户端配置独立 `Dispatcher(maxRequestsPerHost = 12)`，代理切换同步重置图床健康度
+  - 回调阅读器 Body-Stall 阈值至 `2.0s / 30 KB/s` 并增加全局单路救援上限，杜绝晚高峰多路并发互踩；整包硬超时放宽至 `25s` 并新增 `4.5s` 读流无进展看门狗，真死节点更快切线、慢速大图不再前功尽弃
+  - 温和松绑 `EmbeddedDomainPinning` 接口置顶规则，避免延迟飙升或已失败的节点长期架空 Peak EWMA 路由
+  - API 对冲客户端剥离 HTTP 缓存与自动重定向，等待期实时响应外层取消；`BaseUrlInterceptor` 拒收运营商 `text/html` 200 劫持页
+  - DoH 补齐同域名 Single-Flight 去重、开启 IPv6 时 AAAA 失败不中断 A 查询，以及腾讯/阿里双内置 DoH 自动故障转移
+- **崩溃、死锁与数据安全修复**：
+  - 修复 `DownloadConcurrencyController` 取消争抢锁导致的下载许可永久泄漏与全 App 下载死锁
+  - 修复 Android 11（API 30）上 `LocalModeExitWorker` 缺少 `getForegroundInfo()` 以及收藏/下载多处 SQL `IN (:ids)` 未做 500 分片导致的崩溃
+  - 修复删除离线漫画未同步清理磁盘物理文件的问题；加固 `LocalSettingManager` 在安全存储加载受阻时禁止以空白默认配置覆写应用锁与用户设置
+  - 修复阅读/搜索历史并发乱序落盘覆写、登录探活异常卡死 `isLoading`、本地模式退出同步跨线建会话受阻、备份字段空值校验与 SAF 迁移文件名路径穿越防护
+- **阅读器、缓存与流畅度优化**：
+  - 修复页漫模式动画取消后状态冻结（迁移至 `programmaticScrollDepth` + `try/finally`）、音量键翻页双重滚动冲突与切章过渡期旧章 `onDispose`/`onCleared` 误清窗口状态、音量键及新章预取的问题
+  - 阅读器双指缩放与上下章拉动改用绘制期 `graphicsLayer { ... }`，消除缩放与拖拽期间的高频全量重组
+  - 首页切换排行榜/分类筛选恢复走本地与 SWR 缓存；SWR 缓存新增代次版本号防止过期在途响应回写
+  - 图片源文件增加 JPEG/PNG/WebP 尾部完整性校验防残缺灰图落盘，阅读器磁盘缓存命中刷新时间戳恢复真 LRU 并修复引用计数锁竞态，封面加载移除对赢家的同步等待并去除 OkHttp 重复落盘
+
+### 桌面端（macOS & Windows）
+- **修复图片双路竞速退化为取最慢值**：`DesktopImagePipeline.fetchDirectBytes` 绑定协程取消立即中断底层 OkHttp 请求并新增 4s 无进展看门狗，快节点胜出后即刻出图
+- **并发与缓存加固**：以引用计数保护共享在途页不再因过期预取取消误杀可见页；磁盘缓存改用原子临时文件替换并自动清理损坏文件重下；内存缓存增加 192MB 字节上限防超长条漫 OOM
+- **阅读器体验修复**：修复从详情页打开已下载漫画仍向 CDN 发空路径请求导致健康节点被惩罚的问题；放宽条漫 `aspectRatio` 下限解决韩漫超长图上下裁切；修正合集第 2 话起页码错位 +1 与切换阅读模式进度归零
+- **网络、Windows 存储与下载队列修复**：DoH 补齐多内置节点自动容灾且不再缓存降级后的系统 DNS 30 秒，自定义 DoH 尊重代理配置；API 拒收 `3xx` 重定向为可用并将 `AVS` Cookie 注入迁至网络拦截器；设置与历史改用 `Files.move(..., REPLACE_EXISTING)` 后台异步原子落盘（兼容 Windows 覆写并消除滑块卡顿）；修复下载队列 worker 退出竞态与状态原子更新
+
 ## v1.2.0
 
 三端（Android / macOS / Windows）体验定型与网络/分页全面收官版本：

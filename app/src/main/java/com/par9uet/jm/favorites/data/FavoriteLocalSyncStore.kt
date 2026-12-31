@@ -79,7 +79,7 @@ internal class FavoriteLocalSyncStore(
             val existingMetadataById = if (remoteById.isEmpty()) {
                 emptyMap()
             } else {
-                metadataDao.getByIds(accountId, remoteById.keys.toList()).associateBy { it.albumId }
+                remoteById.keys.chunked(500).flatMap { metadataDao.getByIds(accountId, it) }.associateBy { it.albumId }
             }
             val incompleteMetadataIds = remoteById.values
                 .filter { item ->
@@ -91,7 +91,7 @@ internal class FavoriteLocalSyncStore(
             val existingTermsByAlbum = if (incompleteMetadataIds.isEmpty()) {
                 emptyMap()
             } else {
-                termDao.getForAlbums(accountId, incompleteMetadataIds)
+                incompleteMetadataIds.chunked(500).flatMap { termDao.getForAlbums(accountId, it) }
                     .groupBy { it.albumId }
             }
 
@@ -99,7 +99,7 @@ internal class FavoriteLocalSyncStore(
                 if (scopeFolderId == FAVORITE_SCOPE_ALL && removedIds.isNotEmpty()) {
                     // The all-favorites snapshot is authoritative. Remove memberships in every
                     // folder only after all remote pages have completed successfully.
-                    membershipDao.deleteForAlbums(accountId, removedIds.toList())
+                    removedIds.chunked(500).forEach { membershipDao.deleteForAlbums(accountId, it) }
                 } else {
                     membershipDao.deleteForScope(accountId, scopeFolderId)
                 }
@@ -203,7 +203,7 @@ internal class FavoriteLocalSyncStore(
             val existingMetadataById = if (prefixById.isEmpty()) {
                 emptyMap()
             } else {
-                metadataDao.getByIds(accountId, prefixById.keys.toList()).associateBy { it.albumId }
+                prefixById.keys.chunked(500).flatMap { metadataDao.getByIds(accountId, it) }.associateBy { it.albumId }
             }
             val incompleteMetadataIds = prefixById.values
                 .filter { item ->
@@ -215,7 +215,7 @@ internal class FavoriteLocalSyncStore(
             val existingTermsByAlbum = if (incompleteMetadataIds.isEmpty()) {
                 emptyMap()
             } else {
-                termDao.getForAlbums(accountId, incompleteMetadataIds)
+                incompleteMetadataIds.chunked(500).flatMap { termDao.getForAlbums(accountId, it) }
                     .groupBy { it.albumId }
             }
 

@@ -683,6 +683,7 @@ class ComicReadViewModel(
         nextChapterPrefetchJob?.cancel()
         prefetchedNextChapterId = nextChapterId
         val job = viewModelScope.launch {
+            var fetched = false
             try {
                 val pageList = prefetchedChapterPageLists[nextChapterId]
                     ?: when (val result = comicRepository.getComicPicList(nextChapterId)) {
@@ -697,6 +698,7 @@ class ComicReadViewModel(
                         }
                         is NetWorkResult.Error -> return@launch
                     }
+                fetched = pageList.urls.isNotEmpty()
                 pageList.urls.take(NEXT_CHAPTER_PREFETCH_HEAD_PAGES).forEachIndexed { pageIndex, url ->
                     val nextPage = ComicPicImageState(
                         pageIndex,
@@ -718,6 +720,10 @@ class ComicReadViewModel(
                 throw e
             } catch (e: Throwable) {
                 log("next-chapter prefetch chapter=$nextChapterId failed: ${e.message}")
+            } finally {
+                if (!fetched && prefetchedNextChapterId == nextChapterId) {
+                    prefetchedNextChapterId = null
+                }
             }
         }
         nextChapterPrefetchJob = job
@@ -739,7 +745,12 @@ class ComicReadViewModel(
         prefetchScheduleKeys = emptyList()
         prefetchScheduleSourceOnly = false
         prefetchScheduleParallelism = 1
-        readerImagePipeline.cancelAllPrefetch()
+        // Scope prefetch cancellation to this chapter so chapter-to-chapter NavHost transitions
+        // never abort the incoming chapter's already-started prefetches on old VM onCleared().
+        val chapterId = loadedComicId.intValue
+        if (chapterId > 0) {
+            readerImagePipeline.cancelPrefetchForComic(chapterId)
+        }
         lastScheduledIndex = null
         lastDirection = 1
         directionStreak = 0

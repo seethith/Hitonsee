@@ -132,13 +132,20 @@ internal suspend fun <T> fetchCoverWithStaggeredHedge(
     if (backup == null || hedgeDelayMs <= 0L) {
         return@supervisorScope primary()
     }
-    val primaryTask = async { runCatching { primary() } }
+    suspend fun runCancellable(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (ce: kotlinx.coroutines.CancellationException) {
+        throw ce
+    } catch (t: Throwable) {
+        Result.failure(t)
+    }
+    val primaryTask = async { runCancellable(primary) }
     val early = withTimeoutOrNull(hedgeDelayMs) { primaryTask.await() }
     if (early != null) {
         if (early.isSuccess) return@supervisorScope early.getOrThrow()
         return@supervisorScope backup()
     }
-    val backupTask = async { runCatching { backup() } }
+    val backupTask = async { runCancellable(backup) }
     var winner: T? = null
     var hasWinner = false
     try {
@@ -159,14 +166,16 @@ internal suspend fun <T> fetchCoverWithStaggeredHedge(
         }
         throw checkNotNull(firstOutcome.exceptionOrNull() ?: secondOutcome.exceptionOrNull())
     } finally {
-        withContext(NonCancellable) {
-            for (task in listOf(primaryTask, backupTask)) {
-                if (task.isActive) task.cancel()
-                val done = runCatching { task.await() }.getOrNull()
-                if (done != null && done.isSuccess) {
-                    val value = done.getOrThrow()
-                    if (!hasWinner || value !== winner) {
-                        onDiscard(value)
+        for (task in listOf(primaryTask, backupTask)) {
+            if (task.isActive) task.cancel()
+            task.invokeOnCompletion {
+                if (!task.isCancelled) {
+                    val done = runCatching { task.getCompleted() }.getOrNull()
+                    if (done != null && done.isSuccess) {
+                        val value = done.getOrThrow()
+                        if (!hasWinner || value !== winner) {
+                            onDiscard(value)
+                        }
                     }
                 }
             }

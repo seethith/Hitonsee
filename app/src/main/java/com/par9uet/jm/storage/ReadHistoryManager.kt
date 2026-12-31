@@ -175,16 +175,21 @@ class ReadHistoryManager(
         return true
     }
 
+    private val persistDirty = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun schedulePersist(history: Map<Int, ComicReadHistory>) {
-        val snapshot = history.toMap()
+        if (!persistDirty.compareAndSet(false, true)) return
         persistScope.launch {
             persistMutex.withLock {
-                try {
-                    readHistoryStorage.set(snapshot)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    log("写入阅读历史失败：" + error.message)
+                while (persistDirty.getAndSet(false)) {
+                    val snapshot = _readHistoryState.value.toMap()
+                    try {
+                        readHistoryStorage.set(snapshot)
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        log("写入阅读历史失败：" + error.message)
+                    }
                 }
             }
         }
@@ -211,11 +216,12 @@ internal fun mergeHistories(
         merged[key] = if (base == null) {
             mem
         } else {
+            val useBaseProgress = mem.lastChapterId == 0 && base.lastChapterId != 0
             ComicReadHistory(
-                lastChapterId = mem.lastChapterId,
+                lastChapterId = if (useBaseProgress) base.lastChapterId else mem.lastChapterId,
                 readChapterIds = (base.readChapterIds + mem.readChapterIds).distinct(),
-                lastPageIndex = mem.lastPageIndex,
-                lastChapterPageCount = mem.lastChapterPageCount,
+                lastPageIndex = if (useBaseProgress) base.lastPageIndex else mem.lastPageIndex,
+                lastChapterPageCount = if (useBaseProgress) base.lastChapterPageCount else mem.lastChapterPageCount,
                 seriesName = mem.seriesName.ifBlank { base.seriesName },
                 seriesAuthorList = mem.seriesAuthorList.ifEmpty { base.seriesAuthorList },
                 seriesTagList = mem.seriesTagList.ifEmpty { base.seriesTagList },

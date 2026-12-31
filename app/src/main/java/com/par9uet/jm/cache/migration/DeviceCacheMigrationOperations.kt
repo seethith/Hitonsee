@@ -252,15 +252,25 @@ class DeviceCacheMigrationOperations(
         else destinationDirectory(rootPath, name)
     }
 
+    private fun safeLocalChildFile(parentPath: String, name: String): File {
+        require(name.isNotBlank() && name != "." && name != ".." && !name.contains('/') && !name.contains('\\') && !name.contains('\u0000')) {
+            "非法迁移文件名：$name"
+        }
+        val parent = File(parentPath).canonicalFile
+        val child = File(parent, name).canonicalFile
+        require(child.parentFile == parent) { "迁移路径超出目标目录：$name" }
+        return child
+    }
+
     private fun destinationDirectory(parentPath: String, name: String): String {
-        if (!isDocumentCachePath(parentPath)) return File(parentPath, name).also(File::mkdirs).absolutePath
+        if (!isDocumentCachePath(parentPath)) return safeLocalChildFile(parentPath, name).also(File::mkdirs).absolutePath
         return requireNotNull(findOrCreateCacheDocument(appContext, parentPath.toUri(), name, DocumentsContract.Document.MIME_TYPE_DIR)) {
             "无法创建迁移目标目录：$name"
         }.toString()
     }
 
     private fun destinationFile(parentPath: String, name: String, mimeType: String): String {
-        if (!isDocumentCachePath(parentPath)) return File(parentPath, name).absolutePath
+        if (!isDocumentCachePath(parentPath)) return safeLocalChildFile(parentPath, name).absolutePath
         return requireNotNull(findOrCreateCacheDocument(appContext, parentPath.toUri(), name, mimeType)) {
             "无法创建迁移目标文件：$name"
         }.toString()

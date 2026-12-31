@@ -85,14 +85,18 @@ class ReaderImagePipeline internal constructor(
     )
 
     // DoH is shared by the HTTP client; CDN ordering remains in the source molecule.
-    // 单次请求 callTimeout(10s) 明显小于可见页总预算(24s)，确保晚高峰卡死节点 10s 内必被踢掉切健康图床。
+    // 放宽整包硬超时至 25s，避免慢速稳定下载的大长图在 10s 被误砍；真正停滞的节点由读流进展看门狗与 Body-Stall 切线。
     private val httpClient = OkHttpClient.Builder()
         .dns(dohManager)
         .proxySelector(dohManager.proxySelector)
         .connectionPool(connectionPool)
+        .dispatcher(okhttp3.Dispatcher().apply {
+            maxRequests = 64
+            maxRequestsPerHost = 12
+        })
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(8, TimeUnit.SECONDS)
-        .callTimeout(10, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
         .retryOnConnectionFailure(true)
         .followRedirects(true)
         .build()
@@ -160,6 +164,12 @@ class ReaderImagePipeline internal constructor(
         } > 0
         val sourceCancelled = sourceLoader.cancelPrefetch(pageKey)
         return decodedCancelled || sourceCancelled
+    }
+
+    fun cancelPrefetchForComic(comicId: Int) {
+        if (comicId <= 0) return
+        requests.cancelPrefetchMatching { it.page.comicId == comicId }
+        sourceLoader.cancelPrefetchForComic(comicId)
     }
 
     fun cancelAllPrefetch() {
@@ -282,6 +292,7 @@ class ReaderImagePipeline internal constructor(
                 recordDecode(NetworkTestOutcome.DISK_CACHE) { decodeReaderDecodedFile(decodedFile, profile) }
             }
             if (cached != null) {
+                runCatching { decodedFile.setLastModified(System.currentTimeMillis()) }
                 bitmapCache.put(canonicalPageKey, profile, cached.bitmap)
                 return@withContext ReaderDecodedPage(cached.bitmap, cached.aspectRatio)
             }

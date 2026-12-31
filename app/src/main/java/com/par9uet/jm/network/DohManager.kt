@@ -230,6 +230,7 @@ class DohManager internal constructor(
                 cacheStore = null,
                 nowMillis = nowMillis,
                 configureBootstrap = configureBootstrap,
+                enableFailover = false,
             )
             try {
                 resolver.lookup("www.qq.com")
@@ -336,6 +337,7 @@ private class DohResolver(
     private val cacheStore: DohCacheStore?,
     private val nowMillis: () -> Long,
     configureBootstrap: (OkHttpClient.Builder, DohServer, Boolean) -> Unit,
+    private val enableFailover: Boolean = true,
 ) : Dns {
     private data class CachedAddress(
         val addresses: List<InetAddress>,
@@ -345,20 +347,39 @@ private class DohResolver(
     @Volatile
     private var cache = ConcurrentHashMap<String, CachedAddress>()
     private val refreshingHosts = ConcurrentHashMap.newKeySet<String>()
+    private val inFlightLocks = ConcurrentHashMap<String, Any>()
     @Volatile
     private var closed = false
     val cacheSize: Int get() = cache.size
 
+    private val failoverServers: List<DohServer> = buildList {
+        add(server)
+        if (enableFailover && server.id != DOH_SERVER_CUSTOM) {
+            val seenEndpoints = mutableSetOf(server.endpointUrl)
+            builtinDohServers.forEach { builtin ->
+                if (builtin.id != server.id && seenEndpoints.add(builtin.endpointUrl)) {
+                    add(builtin)
+                }
+            }
+        }
+    }
+
     private val bootstrapDns = object : Dns {
-        override fun lookup(hostname: String): List<InetAddress> =
-            if (server.bootstrapHost != null && hostname.equals(server.bootstrapHost, ignoreCase = true)) {
-                server.bootstrapIps.map { InetAddress.getByName(it) }
+        override fun lookup(hostname: String): List<InetAddress> {
+            val matched = failoverServers.firstOrNull { candidate ->
+                candidate.bootstrapHost != null &&
+                    hostname.equals(candidate.bootstrapHost, ignoreCase = true) &&
+                    candidate.bootstrapIps.isNotEmpty()
+            }
+            return if (matched != null) {
+                matched.bootstrapIps.map { InetAddress.getByName(it) }
             } else {
                 Dns.SYSTEM.lookup(hostname).let { addresses ->
                     if (preferIpv6) addresses else addresses.filterIsInstance<Inet4Address>()
                 }
             }
         }
+    }
     private val client = OkHttpClient.Builder()
         .dns(bootstrapDns)
         .proxySelector(proxySelector)
@@ -403,30 +424,67 @@ private class DohResolver(
         key: String,
         targetCache: ConcurrentHashMap<String, CachedAddress>,
     ): List<InetAddress> {
-        // IPv6 is opt-in. When disabled, do not even query AAAA records so a device
-        // without IPv6 routing cannot fail before trying the usable IPv4 address.
-        val types = if (preferIpv6) {
-            listOf(DohPacketParser.TYPE_AAAA, DohPacketParser.TYPE_A)
-        } else {
-            listOf(DohPacketParser.TYPE_A)
+        val lock = inFlightLocks.computeIfAbsent(key) { Any() }
+        return synchronized(lock) {
+            val recheckedNow = nowMillis()
+            val cached = targetCache[key]
+            if (cached != null && cached.expiresAt > recheckedNow) {
+                return@synchronized cached.addresses
+            }
+            // IPv6 is opt-in. When disabled, do not even query AAAA records so a device
+            // without IPv6 routing cannot fail before trying the usable IPv4 address.
+            var lastError: Throwable? = null
+            var records: List<DohDnsRecord> = emptyList()
+            for (candidateServer in failoverServers) {
+                if (closed || cache !== targetCache) break
+                val attempt = runCatching {
+                    if (preferIpv6) {
+                        val aaaa = runCatching { resolve(hostname, DohPacketParser.TYPE_AAAA, candidateServer) }
+                            .getOrDefault(emptyList())
+                        if (closed || cache !== targetCache) {
+                            throw UnknownHostException("网络已切换，请重试")
+                        }
+                        val a = runCatching { resolve(hostname, DohPacketParser.TYPE_A, candidateServer) }
+                            .getOrElse { aErr ->
+                                if (aaaa.isNotEmpty()) emptyList() else throw aErr
+                            }
+                        (aaaa + a).distinctBy { it.address.hostAddress }
+                    } else {
+                        resolve(hostname, DohPacketParser.TYPE_A, candidateServer)
+                            .distinctBy { it.address.hostAddress }
+                    }
+                }
+                val resolved = attempt.getOrNull()
+                if (!resolved.isNullOrEmpty()) {
+                    records = resolved
+                    break
+                }
+                lastError = attempt.exceptionOrNull()
+                if (closed || cache !== targetCache) break
+            }
+            if (closed || cache !== targetCache) {
+                throw UnknownHostException("网络已切换，请重试")
+            }
+            if (records.isEmpty()) {
+                val cause = lastError
+                if (cause is UnknownHostException) throw cause
+                throw UnknownHostException("DoH 未返回 $hostname 的地址").apply {
+                    if (cause != null) initCause(cause)
+                }
+            }
+            val ttlSeconds = records.minOf { it.ttlSeconds }.coerceIn(20L, 24 * 60 * 60L)
+            val addresses = records.map { it.address }
+            val expiresAt = nowMillis() + ttlSeconds * 1000L
+            targetCache[key] = CachedAddress(addresses, expiresAt)
+            cacheStore?.put(
+                key,
+                DohCacheEntry(
+                    ips = addresses.mapNotNull { it.hostAddress },
+                    expiresAtMillis = expiresAt,
+                ),
+            )
+            addresses
         }
-        val records = types.flatMap { type -> resolve(hostname, type) }
-            .distinctBy { it.address.hostAddress }
-        if (records.isEmpty()) {
-            throw UnknownHostException("DoH 未返回 $hostname 的地址")
-        }
-        val ttlSeconds = records.minOf { it.ttlSeconds }.coerceIn(20L, 24 * 60 * 60L)
-        val addresses = records.map { it.address }
-        val expiresAt = nowMillis() + ttlSeconds * 1000L
-        targetCache[key] = CachedAddress(addresses, expiresAt)
-        cacheStore?.put(
-            key,
-            DohCacheEntry(
-                ips = addresses.mapNotNull { it.hostAddress },
-                expiresAtMillis = expiresAt,
-            ),
-        )
-        return addresses
     }
 
     private fun scheduleBackgroundRefresh(
@@ -478,10 +536,10 @@ private class DohResolver(
         client.connectionPool.evictAll()
     }
 
-    private fun resolve(hostname: String, type: Int): List<DohDnsRecord> {
+    private fun resolve(hostname: String, type: Int, targetServer: DohServer = server): List<DohDnsRecord> {
         val query = createQuery(hostname, type)
         val encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(query)
-        val endpoint = server.endpointUrl.toHttpUrlOrNull()
+        val endpoint = targetServer.endpointUrl.toHttpUrlOrNull()
             ?: throw UnknownHostException("DoH 地址无效")
         val request = Request.Builder()
             .url(endpoint.newBuilder().addQueryParameter("dns", encoded).build())

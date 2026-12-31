@@ -98,7 +98,9 @@ internal fun createAsyncImageLoader(
                 .applyAppHttpDefaults(
                     dns = dns,
                     connectionPool = connectionPool,
-                    cache = httpCache,
+                    // Coil owns its dedicated DiskCache + CoverThumbnailCache; omit OkHttp http_cache
+                    // so covers do not duplicate on disk or evict API responses from the 20MB pool.
+                    cache = null,
                     connectSeconds = 12,
                     readSeconds = 25,
                     writeSeconds = 25,

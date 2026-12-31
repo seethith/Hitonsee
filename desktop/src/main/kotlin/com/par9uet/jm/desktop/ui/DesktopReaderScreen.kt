@@ -199,6 +199,8 @@ fun DesktopReaderScreen(
         }
     }
 
+    val scrollItemOffset = if (currentChapterIndex > 0) 1 else 0
+
     // Load chapter pages (local offline or network)
     LaunchedEffect(currentChapterId, localOnly) {
         loading = true
@@ -225,8 +227,8 @@ fun DesktopReaderScreen(
             loading = false
             val targetIdx = currentPageIndex.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
             currentPageIndex = targetIdx
-            if (settings.readMode == DesktopReadMode.SCROLL && targetIdx > 0) {
-                scope.launch { listState.scrollToItem(targetIdx) }
+            if (settings.readMode == DesktopReadMode.SCROLL) {
+                scope.launch { listState.scrollToItem(targetIdx + scrollItemOffset) }
             }
         } else if (localOnly) {
             errorMsg = "本地章节文件不存在"
@@ -245,19 +247,25 @@ fun DesktopReaderScreen(
                     errorMsg = it.message ?: "章节加载失败"
                 }
             loading = false
-            if (settings.readMode == DesktopReadMode.SCROLL && scrollTarget > 0) {
-                scope.launch { listState.scrollToItem(scrollTarget) }
+            if (settings.readMode == DesktopReadMode.SCROLL) {
+                scope.launch { listState.scrollToItem(scrollTarget + scrollItemOffset) }
             }
         }
     }
 
-    // Track scroll page index in SCROLL mode
+    // Track scroll page index in SCROLL mode (accounting for optional prev-chapter-bar at index 0)
     val visibleScrollIndex by remember {
         derivedStateOf { listState.firstVisibleItemIndex }
     }
-    LaunchedEffect(visibleScrollIndex, settings.readMode, pages.size) {
+    LaunchedEffect(settings.readMode) {
         if (settings.readMode == DesktopReadMode.SCROLL && pages.isNotEmpty()) {
-            currentPageIndex = visibleScrollIndex.coerceIn(0, pages.lastIndex)
+            listState.scrollToItem(currentPageIndex.coerceIn(0, pages.lastIndex) + scrollItemOffset)
+        }
+    }
+    LaunchedEffect(visibleScrollIndex, settings.readMode, pages.size, scrollItemOffset) {
+        if (settings.readMode == DesktopReadMode.SCROLL && pages.isNotEmpty()) {
+            val mapped = (visibleScrollIndex - scrollItemOffset).coerceIn(0, pages.lastIndex)
+            currentPageIndex = mapped
         }
     }
 
@@ -269,7 +277,7 @@ fun DesktopReaderScreen(
                 val start = (currentPageIndex + 1).coerceAtMost(pages.size)
                 val end = (currentPageIndex + 1 + settings.readerPreloadCount.coerceIn(1, 10)).coerceAtMost(pages.size)
                 if (start < end) addAll(pages.subList(start, end))
-            }
+            }.filter { it.urlPath.isNotBlank() }
             if (targets.isNotEmpty()) {
                 imagePipeline.prefetchPages(targets)
             }
@@ -339,7 +347,7 @@ fun DesktopReaderScreen(
         val clamped = index.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
         currentPageIndex = clamped
         if (settings.readMode == DesktopReadMode.SCROLL) {
-            scope.launch { listState.scrollToItem(clamped) }
+            scope.launch { listState.scrollToItem(clamped + scrollItemOffset) }
         }
     }
 
@@ -1126,7 +1134,7 @@ private fun ReaderPageImageItem(
 
     val bmp = bitmap
     if (bmp != null) {
-        val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.2f, 4f)
+        val ratio = (bmp.width.toFloat() / bmp.height.coerceAtLeast(1).toFloat()).coerceIn(0.02f, 5f)
         Image(
             bitmap = bmp,
             contentDescription = page.filename,

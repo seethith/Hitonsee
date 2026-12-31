@@ -1,7 +1,7 @@
 package com.par9uet.jm.reader
 
 import android.graphics.Bitmap
-import com.par9uet.jm.image.isSdkJmImageHost
+import com.par9uet.jm.image.isKnownJmImageHost
 import java.io.File
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
@@ -49,7 +49,7 @@ internal fun readerLogicalSourceIdentity(sourceIdentity: String): String {
     if (
         url.scheme != "https" || url.port != 443 ||
         url.username.isNotEmpty() || url.password.isNotEmpty() ||
-        !isSdkJmImageHost(url.host) ||
+        !isKnownJmImageHost(url.host) ||
         !isReaderImageMirrorPathAllowed(url.encodedPath)
     ) return sourceIdentity
     // Query parameters on JM image URLs are cache-busters; the immutable page path is the

@@ -735,12 +735,21 @@ class EmbeddedClientManager(
         val context = OkHttpBuilder.build(config)
         val domainManager = context.domainManager
         fun sdkDomains(): List<String> = loginHost?.let(::listOf) ?: mergedEmbeddedApiDomains(domainManager.domainSnapshot())
+        val hedgeHttpClient = if (persistCookies) {
+            baseHttpClient.newBuilder()
+                .cache(null)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+        } else {
+            null
+        }
         val routing = EmbeddedApiRoutingInterceptor(
             routes = routes.takeIf { persistCookies },
             sdkDomains = ::sdkDomains,
             fixedHost = loginHost,
             authenticatedHost = authenticationHost::get,
-            hedgeCallFactory = if (persistCookies) ({ req -> baseHttpClient.newCall(req) }) else null,
+            hedgeCallFactory = hedgeHttpClient?.let { client -> { req -> client.newCall(req) } },
         ) { original, trusted ->
             original
                 .withEmbeddedLang(trusted, EmbeddedRequestLanguageScope.current(languageProvider))

@@ -345,6 +345,8 @@ internal class ReaderRemoteFetcher(
      * spawns a parallel rescue fetch on [rescueUrl]; whichever finishes first wins and the loser
      * is cancelled and cleaned up without leaking permits or temporary files.
      */
+    private val bodyStallRescueSemaphore = kotlinx.coroutines.sync.Semaphore(1)
+
     private suspend fun consumeWithBodyStallRescue(
         winner: PendingCandidate,
         winnerResult: Result<ReaderOpenedRemote>,
@@ -401,6 +403,11 @@ internal class ReaderRemoteFetcher(
             if (primaryFinishedFirst) {
                 return@supervisorScope BodyConsumeResult(primaryTask.await(), rescueAttempted = false)
             }
+            // Limit global concurrent body-stall rescues to 1 so congested links never stampede
+            // 6 streams into 12 competing streams.
+            if (!bodyStallRescueSemaphore.tryAcquire()) {
+                return@supervisorScope BodyConsumeResult(primaryTask.await(), rescueAttempted = false)
+            }
 
             val rescueTask = async {
                 fetchCandidate(rescueUrl, rescueKind, acquirePermit, shouldPreempt)
@@ -420,6 +427,7 @@ internal class ReaderRemoteFetcher(
                 winnerFile = secondDone.getOrNull()?.file
                 BodyConsumeResult(secondDone, rescueAttempted = true)
             } finally {
+                bodyStallRescueSemaphore.release()
                 withContext(NonCancellable) {
                     cancelAndDiscardLoser(primaryTask, winnerFile)
                     cancelAndDiscardLoser(rescueTask, winnerFile)
@@ -463,6 +471,7 @@ internal class ReaderRemoteFetcher(
         val preempted = AtomicBoolean(false)
         return try {
             val bodyStartedAt = clockMillis()
+            val lastProgressAt = AtomicLong(bodyStartedAt)
             val bytes = coroutineScope {
                 val bodyFinished = AtomicBoolean(false)
                 val preemptionWatcher = launch(start = CoroutineStart.UNDISPATCHED) {
@@ -472,6 +481,9 @@ internal class ReaderRemoteFetcher(
                                 preempted.set(true)
                                 break
                             }
+                            if (clockMillis() - lastProgressAt.get() > BODY_NO_PROGRESS_TIMEOUT_MILLIS) {
+                                break
+                            }
                             delay(PREEMPT_POLL_MILLIS)
                         }
                     } finally {
@@ -479,7 +491,7 @@ internal class ReaderRemoteFetcher(
                     }
                 }
                 try {
-                    writeResponseBody(opened, temporary, shouldPreempt, preempted, bytesRead)
+                    writeResponseBody(opened, temporary, shouldPreempt, preempted, bytesRead, lastProgressAt)
                 } finally {
                     bodyFinished.set(true)
                     preemptionWatcher.cancelAndJoin()
@@ -528,6 +540,7 @@ internal class ReaderRemoteFetcher(
         shouldPreempt: () -> Boolean,
         preempted: AtomicBoolean,
         bytesRead: AtomicLong? = null,
+        lastProgressAt: AtomicLong? = null,
     ): Long = runInterruptible(Dispatchers.IO) {
         val buffer = ByteArray(readChunkBytes)
         var total = 0L
@@ -545,6 +558,7 @@ internal class ReaderRemoteFetcher(
                     if (read == 0) continue
                     total += read
                     bytesRead?.set(total)
+                    lastProgressAt?.set(clockMillis())
                     if (total > maxSourceBytes) throw ReaderImageException("图片过大")
                     output.write(buffer, 0, read)
                 }
@@ -630,9 +644,10 @@ internal class ReaderRemoteFetcher(
     private companion object {
         private const val PREEMPT_POLL_MILLIS = 12L
         private const val BODY_STALL_POLL_MILLIS = 200L
-        // 晚高峰敏锐低速救援：连续 1.2s 低于 80KB/s 且剩余超过 96KB 时立刻派第二图床家族抢跑。
-        private const val DEFAULT_BODY_STALL_GRACE_MILLIS = 1_200L
-        private const val DEFAULT_BODY_STALL_MIN_BYTES_PER_SEC = 80L * 1024L
+        private const val BODY_NO_PROGRESS_TIMEOUT_MILLIS = 4_500L
+        // 保守晚高峰低速救援：连续 2.0s 低于 30KB/s 且剩余超过 96KB 时派单路救援抢跑，避免晚高峰多路互踩。
+        private const val DEFAULT_BODY_STALL_GRACE_MILLIS = 2_000L
+        private const val DEFAULT_BODY_STALL_MIN_BYTES_PER_SEC = 30L * 1024L
         private const val DEFAULT_BODY_STALL_MIN_REMAINING_BYTES = 96L * 1024L
         private const val REFERER = "https://18comic.vip"
     }

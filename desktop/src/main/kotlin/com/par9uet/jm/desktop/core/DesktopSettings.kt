@@ -3,11 +3,21 @@ package com.par9uet.jm.desktop.core
 import com.google.gson.GsonBuilder
 import com.google.gson.reflect.TypeToken
 import com.par9uet.jm.network.DOH_SERVER_TENCENT
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Base64
+import java.util.concurrent.atomic.AtomicBoolean
 
 enum class DesktopReadMode(val label: String) {
     SCROLL("条漫滚动"),
@@ -114,6 +124,14 @@ class DesktopStorage {
     private val historyFile = File(DesktopPaths.appDataDir, "history.json")
     private val downloadsFile = File(DesktopPaths.appDataDir, "downloads_index.json")
 
+    private val persistScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val settingsWriteMutex = Mutex()
+    private val historyWriteMutex = Mutex()
+    private val downloadsWriteMutex = Mutex()
+    private val settingsPersistDirty = AtomicBoolean(false)
+    private val historyPersistDirty = AtomicBoolean(false)
+    private val downloadsPersistDirty = AtomicBoolean(false)
+
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<DesktopSettings> = _settings.asStateFlow()
 
@@ -130,9 +148,8 @@ class DesktopStorage {
     }
 
     fun updateSettings(transform: (DesktopSettings) -> DesktopSettings) {
-        val next = transform(_settings.value)
-        _settings.value = next
-        saveJson(settingsFile, next)
+        _settings.update(transform)
+        schedulePersist(settingsWriteMutex, settingsPersistDirty, settingsFile) { _settings.value }
     }
 
     fun saveCredentials(username: String, password: String) {
@@ -175,41 +192,61 @@ class DesktopStorage {
     }
 
     fun recordHistory(item: DesktopHistoryItem) {
-        val list = _history.value.toMutableList()
-        list.removeAll { it.comicId == item.comicId }
-        list.add(0, item.copy(updatedAt = System.currentTimeMillis()))
-        val trimmed = list.take(500)
-        _history.value = trimmed
-        saveJson(historyFile, trimmed)
+        _history.update { current ->
+            val list = current.toMutableList()
+            list.removeAll { it.comicId == item.comicId }
+            list.add(0, item.copy(updatedAt = System.currentTimeMillis()))
+            list.take(500)
+        }
+        schedulePersist(historyWriteMutex, historyPersistDirty, historyFile) { _history.value }
     }
 
     fun findHistory(comicId: Int): DesktopHistoryItem? =
         _history.value.firstOrNull { it.comicId == comicId }
 
     fun removeHistory(comicId: Int) {
-        val next = _history.value.filterNot { it.comicId == comicId }
-        _history.value = next
-        saveJson(historyFile, next)
+        _history.update { current -> current.filterNot { it.comicId == comicId } }
+        schedulePersist(historyWriteMutex, historyPersistDirty, historyFile) { _history.value }
     }
 
     fun clearHistory() {
         _history.value = emptyList()
-        saveJson(historyFile, emptyList<DesktopHistoryItem>())
+        schedulePersist(historyWriteMutex, historyPersistDirty, historyFile) { _history.value }
     }
 
     fun upsertDownload(comic: DesktopDownloadedComic) {
-        val list = _downloads.value.toMutableList()
-        list.removeAll { it.comicId == comic.comicId }
-        list.add(0, comic.copy(updatedAt = System.currentTimeMillis()))
-        _downloads.value = list
-        saveJson(downloadsFile, list)
+        _downloads.update { current ->
+            val list = current.toMutableList()
+            list.removeAll { it.comicId == comic.comicId }
+            list.add(0, comic.copy(updatedAt = System.currentTimeMillis()))
+            list
+        }
+        schedulePersist(downloadsWriteMutex, downloadsPersistDirty, downloadsFile) { _downloads.value }
     }
 
     fun removeDownload(comicId: Int) {
-        val next = _downloads.value.filterNot { it.comicId == comicId }
-        _downloads.value = next
-        saveJson(downloadsFile, next)
-        File(downloadDir(), "JM$comicId").deleteRecursively()
+        _downloads.update { current -> current.filterNot { it.comicId == comicId } }
+        schedulePersist(downloadsWriteMutex, downloadsPersistDirty, downloadsFile) { _downloads.value }
+        persistScope.launch {
+            runCatching { File(downloadDir(), "JM$comicId").deleteRecursively() }
+        }
+    }
+
+    private fun schedulePersist(
+        mutex: Mutex,
+        dirty: AtomicBoolean,
+        file: File,
+        snapshotProvider: () -> Any,
+    ) {
+        if (!dirty.compareAndSet(false, true)) return
+        persistScope.launch {
+            mutex.withLock {
+                while (dirty.getAndSet(false)) {
+                    val latest = snapshotProvider()
+                    saveJson(file, latest)
+                }
+            }
+        }
     }
 
     fun calculateCacheSizeBytes(): Long = directorySize(DesktopPaths.cacheDir)
@@ -254,11 +291,25 @@ class DesktopStorage {
     private fun saveJson(file: File, value: Any) {
         runCatching {
             file.parentFile?.mkdirs()
-            val tmp = File(file.parentFile, "${file.name}.tmp")
-            tmp.writeText(gson.toJson(value), Charsets.UTF_8)
-            if (!tmp.renameTo(file)) {
-                file.writeText(tmp.readText(Charsets.UTF_8), Charsets.UTF_8)
-                tmp.delete()
+            val tmp = File(file.parentFile, "${file.name}.${System.nanoTime()}.tmp")
+            try {
+                tmp.writeText(gson.toJson(value), Charsets.UTF_8)
+                try {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                        StandardCopyOption.ATOMIC_MOVE,
+                    )
+                } catch (_: Throwable) {
+                    Files.move(
+                        tmp.toPath(),
+                        file.toPath(),
+                        StandardCopyOption.REPLACE_EXISTING,
+                    )
+                }
+            } finally {
+                if (tmp.exists()) runCatching { tmp.delete() }
             }
         }.onFailure { DesktopLog.error("Storage", "写入 ${file.name} 失败", it) }
     }

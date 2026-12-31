@@ -21,9 +21,19 @@ val SHELF_VERIFIED_IMAGE_HOSTS: List<String> = listOf(
 val JM_IMAGE_HOSTS: List<String>
     get() = (SHELF_VERIFIED_IMAGE_HOSTS + JmConstants.DEFAULT_IMAGE_DOMAINS).distinct()
 
+private val dynamicJmImageHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+fun registerDynamicJmImageHost(raw: String?) {
+    val normalized = normalizeJmImageHost(raw) ?: return
+    dynamicJmImageHosts.add(normalized)
+}
+
 fun isSdkJmImageHost(host: String): Boolean =
     SHELF_VERIFIED_IMAGE_HOSTS.any { it.equals(host, ignoreCase = true) } ||
         JmConstants.DEFAULT_IMAGE_DOMAINS.any { it.equals(host, ignoreCase = true) }
+
+fun isKnownJmImageHost(host: String): Boolean =
+    isSdkJmImageHost(host) || host.lowercase() in dynamicJmImageHosts
 
 fun normalizeJmImageHost(raw: String?): String? {
     val value = raw?.trim()?.trimEnd('/').orEmpty()

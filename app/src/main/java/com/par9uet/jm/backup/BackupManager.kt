@@ -403,9 +403,16 @@ class BackupManager {
     @Suppress("SENSELESS_COMPARISON")
     private fun isValidLocalSetting(setting: LocalSetting): Boolean {
         if (setting.api == null || setting.theme == null) return false
+        if (setting.readMode == null || setting.readTapMode == null) return false
+        if (setting.launcherDisguise == null || setting.colorPalettePreset == null) return false
+        if (setting.dohServerId == null || setting.dohCustomServerName == null || setting.dohCustomServerUrl == null) {
+            return false
+        }
         if (setting.blockedTagList == null) return false
         if (setting.blockedTagTemplateList == null) return false
-        if (setting.appLockPassword == null || setting.appLockPattern == null) return false
+        if (setting.appLockPassword == null || setting.appLockPattern == null || setting.appLockUnlockMode == null) {
+            return false
+        }
         if (setting.blockedTagTemplateList.any { it == null || it.name == null || it.tagList == null }) {
             return false
         }

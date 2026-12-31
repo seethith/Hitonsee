@@ -125,6 +125,7 @@ val appModule = module {
             onProxyChanged = {
                 getOrNull<okhttp3.ConnectionPool>()?.evictAll()
                 getOrNull<com.par9uet.jm.network.EmbeddedClientManager>()?.onNetworkChanged()
+                getOrNull<com.par9uet.jm.image.JmImageHostHealthManager>()?.onNetworkChanged()
             },
         )
     }

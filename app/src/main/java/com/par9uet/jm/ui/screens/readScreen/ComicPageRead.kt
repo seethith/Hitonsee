@@ -44,8 +44,17 @@ fun ComicPageRead(
     val networkGeneration by comicReadViewModel.networkGeneration.collectAsState()
     val list = comicPicState.data ?: listOf()
     val context = LocalContext.current
-    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    val programmaticScrollDepth = remember { mutableIntStateOf(0) }
     var clickTargetIndex by remember { mutableIntStateOf(-1) }
+
+    suspend fun runProgrammaticScroll(block: suspend () -> Unit) {
+        programmaticScrollDepth.intValue++
+        try {
+            block()
+        } finally {
+            programmaticScrollDepth.intValue = (programmaticScrollDepth.intValue - 1).coerceAtLeast(0)
+        }
+    }
 
     // 点击模式翻页：等待 animateScrollToPage 动画完成后再更新状态
     LaunchedEffect(clickTargetIndex) {
@@ -59,25 +68,28 @@ fun ComicPageRead(
             clickTargetIndex = -1
             return@LaunchedEffect
         }
-        isProgrammaticScroll = true
-        pagerState.animateScrollToPage(
-            page = target,
-            animationSpec = tween(durationMillis = CLICK_PAGE_TURN_ANIMATION_MS)
-        )
-        currentIndexState = target
-        onUpdateSliderValue(target.toFloat())
-        comicReadViewModel.decodeIndex(target, context)
-        isProgrammaticScroll = false
-        clickTargetIndex = -1
+        try {
+            runProgrammaticScroll {
+                pagerState.animateScrollToPage(
+                    page = target,
+                    animationSpec = tween(durationMillis = CLICK_PAGE_TURN_ANIMATION_MS)
+                )
+            }
+            currentIndexState = target
+            onUpdateSliderValue(target.toFloat())
+            comicReadViewModel.decodeIndex(target, context)
+        } finally {
+            clickTargetIndex = -1
+        }
     }
 
     LaunchedEffect(targetIndex, list.size) {
         if (list.isEmpty()) return@LaunchedEffect
         val target = targetIndex.coerceIn(0, list.lastIndex)
         if (target == pagerState.currentPage) return@LaunchedEffect
-        isProgrammaticScroll = true
-        pagerState.animateScrollToPage(target)
-        isProgrammaticScroll = false
+        runProgrammaticScroll {
+            pagerState.animateScrollToPage(target)
+        }
     }
 
     LaunchedEffect(pagerState) {
@@ -90,7 +102,7 @@ fun ComicPageRead(
 
     LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.currentPage }
-            .filterNot { isProgrammaticScroll }
+            .filterNot { programmaticScrollDepth.intValue > 0 }
             .collect { newPage ->
                 if (newPage != currentIndexState) {
                     currentIndexState = newPage

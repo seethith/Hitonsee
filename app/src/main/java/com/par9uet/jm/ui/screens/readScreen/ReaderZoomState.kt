@@ -446,12 +446,12 @@ private fun Modifier.readerTransformHandling(zoomState: ReaderZoomState): Modifi
                 }
             }
         }
-        .graphicsLayer(
-            scaleX = zoomState.scale,
-            scaleY = zoomState.scale,
-            translationX = zoomState.offset.x,
+        .graphicsLayer {
+            scaleX = zoomState.scale
+            scaleY = zoomState.scale
+            translationX = zoomState.offset.x
             translationY = zoomState.offset.y
-        )
+        }
 }
 
 @Composable

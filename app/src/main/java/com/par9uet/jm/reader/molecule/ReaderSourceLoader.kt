@@ -123,6 +123,11 @@ internal class ReaderSourceLoader(
     fun cancelPrefetch(pageKey: ReaderPageKey): Boolean =
         sourceRequests.cancelPrefetch(sourceInFlightKey(pageKey))
 
+    fun cancelPrefetchForComic(comicId: Int) {
+        val prefix = "$comicId|"
+        sourceRequests.cancelPrefetchMatching { it.startsWith(prefix) }
+    }
+
     fun cancelAllPrefetch() = sourceRequests.cancelAllPrefetch()
 
     private suspend fun loadSourceFile(
@@ -374,7 +379,7 @@ internal class ReaderSourceLoader(
         !handle.isVisible && networkScheduler.shouldYieldBackground(handle.hasVisibleRequest)
 
     private fun sourceInFlightKey(pageKey: ReaderPageKey): String =
-        readerCacheKey(pageKey, "source")
+        "${pageKey.comicId}|${readerCacheKey(pageKey, "source")}"
 
     private companion object {
         const val NETWORK_READ_CHUNK_BYTES = 32 * 1024

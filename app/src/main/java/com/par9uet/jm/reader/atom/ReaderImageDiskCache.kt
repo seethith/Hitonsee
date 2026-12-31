@@ -117,13 +117,18 @@ internal class ReaderImageDiskCache(
         releaseSourceFile(file, cacheGeneration.get(), temporary = true)
     }
 
+    private val activeSourceLock = Any()
+
     suspend fun acquireCachedSource(pageKey: ReaderPageKey): ReaderSourceFile? =
         sourceCacheMutex.withLock {
             val file = sourceCacheFile(pageKey)
             if (!file.isFile || file.length() !in 1..READER_MAX_SOURCE_BYTES) {
                 null
             } else {
-                activeSourceFiles.computeIfAbsent(file) { AtomicInteger() }.incrementAndGet()
+                synchronized(activeSourceLock) {
+                    activeSourceFiles.computeIfAbsent(file) { AtomicInteger() }.incrementAndGet()
+                }
+                runCatching { file.setLastModified(System.currentTimeMillis()) }
                 ReaderSourceFile(
                     file = file,
                     generation = cacheGeneration.get(),
@@ -242,12 +247,23 @@ internal class ReaderImageDiskCache(
         generation: Long,
         temporary: Boolean,
     ) {
-        activeSourceFiles[file]?.let { references ->
-            if (references.decrementAndGet() <= 0) {
-                activeSourceFiles.remove(file, references)
+        val noActiveHolders = synchronized(activeSourceLock) {
+            val references = activeSourceFiles[file]
+            if (references == null) {
+                true
+            } else {
+                val remaining = references.decrementAndGet()
+                if (remaining <= 0) {
+                    activeSourceFiles.remove(file, references)
+                    true
+                } else {
+                    false
+                }
             }
         }
-        if (temporary || generation != cacheGeneration.get()) file.delete()
+        if (noActiveHolders && (temporary || generation != cacheGeneration.get())) {
+            file.delete()
+        }
         if (!temporary) requestDiskTrim()
     }
 

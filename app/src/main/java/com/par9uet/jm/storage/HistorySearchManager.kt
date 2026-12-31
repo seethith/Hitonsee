@@ -23,7 +23,9 @@ class HistorySearchManager(
     val historySearchState = _historySearchState.asStateFlow()
 
     private val persistMutex = Mutex()
+    private val persistDirty = java.util.concurrent.atomic.AtomicBoolean(false)
 
+    @Synchronized
     fun addItem(item: String) {
         if (item.isBlank()) return
         val ready = ensureLoaded()
@@ -31,23 +33,24 @@ class HistorySearchManager(
             .distinct()
             .take(MAX_ITEMS)
         _historySearchState.update { list }
-        if (ready) schedulePersist(list)
+        if (ready) schedulePersist()
     }
 
+    @Synchronized
     fun removeItem(item: String) {
         if (item.isBlank()) return
         val ready = ensureLoaded()
         val list = _historySearchState.value.filterNot { it == item }
         if (list.size == _historySearchState.value.size) return
         _historySearchState.update { list }
-        if (ready) schedulePersist(list)
+        if (ready) schedulePersist()
     }
 
+    @Synchronized
     fun clear() {
-        historySearchStorage.remove()
-        _historySearchState.update {
-            historySearchStorage.getOrNull().orEmpty()
-        }
+        loaded = true
+        _historySearchState.value = emptyList()
+        schedulePersist()
     }
 
     suspend fun load() {
@@ -67,16 +70,23 @@ class HistorySearchManager(
         return true
     }
 
-    private fun schedulePersist(list: List<String>) {
-        val snapshot = list.toList()
+    private fun schedulePersist() {
+        if (!persistDirty.compareAndSet(false, true)) return
         persistScope.launch {
             persistMutex.withLock {
-                try {
-                    historySearchStorage.set(snapshot)
-                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                    throw cancelled
-                } catch (error: Exception) {
-                    log("写入搜索历史失败：" + error.message)
+                while (persistDirty.getAndSet(false)) {
+                    val snapshot = _historySearchState.value.toList()
+                    try {
+                        if (snapshot.isEmpty()) {
+                            historySearchStorage.remove()
+                        } else {
+                            historySearchStorage.set(snapshot)
+                        }
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        log("写入搜索历史失败：" + error.message)
+                    }
                 }
             }
         }
