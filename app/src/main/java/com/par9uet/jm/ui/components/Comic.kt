@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -86,6 +87,7 @@ fun Comic(
     selected: Boolean = false,
     isScrolling: Boolean = false,
     readBadgeText: String? = null,
+    showReadHairline: Boolean = false,
     onLongClick: (() -> Unit)? = null,
     onToggleSelected: (() -> Unit)? = null,
 ) {
@@ -258,6 +260,22 @@ fun Comic(
                         fontWeight = FontWeight.Medium,
                     )
                 }
+            }
+            if (showReadHairline) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(2.dp)
+                        .background(
+                            Brush.horizontalGradient(
+                                0.0f to Color(0xFFF2F0EB).copy(alpha = 0.25f),
+                                0.25f to Color(0xFFF2F0EB).copy(alpha = 0.90f),
+                                0.75f to Color(0xFFF2F0EB).copy(alpha = 0.90f),
+                                1.0f to Color(0xFFF2F0EB).copy(alpha = 0.25f),
+                            ),
+                        ),
+                )
             }
             Column(
                 modifier = Modifier

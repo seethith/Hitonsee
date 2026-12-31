@@ -114,11 +114,17 @@ fun ToolsBar(
         label = "reader-scrub-bubble-tilt",
     )
 
+    // 丝绸 8 段非线性底栏渐变：加长顶部缓冲羽化，彻底告别白底漫画上的硬灰折痕
     val bottomFeather = remember {
         Brush.verticalGradient(
-            0.0f to Color.Transparent,
-            0.22f to Color.Black.copy(alpha = 0.86f),
-            1.0f to Color.Black.copy(alpha = 0.97f),
+            0.00f to Color.Transparent,
+            0.12f to Color.Black.copy(alpha = 0.04f),
+            0.26f to Color.Black.copy(alpha = 0.14f),
+            0.42f to Color.Black.copy(alpha = 0.34f),
+            0.58f to Color.Black.copy(alpha = 0.60f),
+            0.74f to Color.Black.copy(alpha = 0.82f),
+            0.88f to Color.Black.copy(alpha = 0.93f),
+            1.00f to Color.Black.copy(alpha = 0.97f),
         )
     }
 
@@ -138,7 +144,7 @@ fun ToolsBar(
                 .onSizeChanged { containerWidthPx = it.width },
         ) {
             val targetBubbleOffsetX = if (containerWidthPx > 0 && bubbleWidthPx > 0) {
-                val trackInset = (containerWidthPx * 0.14f).coerceAtMost(72f)
+                val trackInset = (containerWidthPx * 0.18f).coerceAtLeast(56f)
                 val usable = (containerWidthPx - trackInset * 2f).coerceAtLeast(1f)
                 val center = trackInset + usable * scrubFraction.coerceIn(0f, 1f)
                 (center - bubbleWidthPx / 2f)
@@ -176,13 +182,13 @@ fun ToolsBar(
             }
         }
 
-        // 方向 3 · 纯黑无界羽化底控台：去除 24dp 悬浮大玻璃盒，紧贴底部自然溶入暗角
+        // 丝绸羽化底控台（保持原有高度与底部按键布局不变）
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(bottomFeather)
                 .navigationBarsPadding()
-                .padding(top = 14.dp, bottom = 6.dp),
+                .padding(top = 24.dp, bottom = 6.dp),
             contentAlignment = Alignment.Center,
         ) {
             Column(
@@ -264,11 +270,14 @@ fun ToolsBar(
                     }
                 }
 
-                // 精简进度条行：裸箭头切章 + 进度条，零圆形按钮底壳
+                // 居中收窄的精密光学刻度滑轨行：缩短两侧宽度聚焦中段，单手拇指更易全幅拖动
+                val sliderRowHorizontalPadding = if (hasMultipleChapters) 20.dp else 44.dp
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = sliderRowHorizontalPadding),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     if (hasMultipleChapters) {
                         IconButton(
@@ -429,7 +438,7 @@ private fun PageProgressBar(
         Canvas(modifier = Modifier.matchParentSize()) {
             val trackHeight = 6.dp.toPx()
             val thumbRadius = 10.dp.toPx()
-            val centerY = size.height / 2f
+            val centerY = this.size.height / 2f
             val radius = trackHeight / 2f
             val activeFraction = if (pageCount <= 1) {
                 0f
@@ -443,23 +452,23 @@ private fun PageProgressBar(
                 color = trackColor,
                 topLeft = Offset(0f, centerY - trackHeight / 2f),
                 size = Size(this.size.width, trackHeight),
-                cornerRadius = CornerRadius(radius, radius)
+                cornerRadius = CornerRadius(radius, radius),
             )
             drawRoundRect(
                 color = activeColor,
                 topLeft = Offset(0f, centerY - trackHeight / 2f),
                 size = Size(activeWidth, trackHeight),
-                cornerRadius = CornerRadius(radius, radius)
+                cornerRadius = CornerRadius(radius, radius),
             )
             drawCircle(
                 color = activeColor,
                 radius = thumbRadius,
-                center = Offset(activeWidth, centerY)
+                center = Offset(activeWidth, centerY),
             )
             drawCircle(
                 color = Color.White.copy(alpha = 0.85f),
                 radius = 3.dp.toPx(),
-                center = Offset(activeWidth, centerY)
+                center = Offset(activeWidth, centerY),
             )
         }
     }

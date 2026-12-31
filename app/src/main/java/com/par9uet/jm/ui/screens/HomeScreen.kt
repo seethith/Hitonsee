@@ -13,7 +13,10 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -33,6 +36,18 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import kotlin.math.abs
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.filled.Search
@@ -62,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -74,6 +90,7 @@ import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -96,6 +113,7 @@ import com.par9uet.jm.ui.components.rememberVisibleCoverKeys
 import com.par9uet.jm.ui.glass.AppGlassTopBar
 import com.par9uet.jm.ui.glass.GlassAnchoredMenuState
 import com.par9uet.jm.ui.glass.glassMenuAnchor
+import com.par9uet.jm.ui.interaction.ScrollLinkedChromeState
 import com.par9uet.jm.ui.interaction.motionEnabled
 import com.par9uet.jm.ui.interaction.rememberRestoringGridState
 import com.par9uet.jm.ui.models.ListPositionKeyHome
@@ -193,6 +211,9 @@ internal fun HomeScreen(
     promoteMenuState: GlassAnchoredMenuState? = null,
     browseSortMenuState: GlassAnchoredMenuState? = null,
     onScrollFractionChange: ((Float) -> Unit)? = null,
+    dialState: HomeArcDialState? = null,
+    onDialAction: ((HomeDialAction) -> Unit)? = null,
+    chromeState: ScrollLinkedChromeState? = null,
 ) {
     val homeState by homeViewModel.homeState.collectAsState()
     val preferenceRecommendEnabled by homeViewModel.preferenceRecommendEnabled.collectAsState()
@@ -270,7 +291,49 @@ internal fun HomeScreen(
         return
     }
 
-    val headerItemCount = 1
+    // 双环拨盘接管全部频道与子项，首页主体彻底告别第二行筛选栏
+    val headerItemCount = 0
+
+    // 1:1 像素跟手推拉顶/底栏：向下滚动按像素推走，松手自动弹簧吸合，到顶或切频道自动浮现
+    val chromeTravelPx = with(density) { 68.dp.toPx() }
+    val topGuardPx = with(density) { 24.dp.toPx() }
+    val chromeMotion = motionEnabled()
+    val isNearTop by remember(gridState, topGuardPx) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < topGuardPx.toInt()
+        }
+    }
+    LaunchedEffect(isNearTop, activeFilterKey) {
+        if (isNearTop) {
+            chromeState?.reveal(animate = chromeMotion)
+        }
+    }
+    LaunchedEffect(activeFilterKey) {
+        chromeState?.reveal(animate = chromeMotion)
+    }
+    val homeChromeNestedScroll = remember(gridState, chromeTravelPx, topGuardPx, chromeState, chromeMotion) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val state = chromeState ?: return Offset.Zero
+                val pastTop = gridState.firstVisibleItemIndex > 0 ||
+                    gridState.firstVisibleItemScrollOffset > topGuardPx
+                state.onScrollDelta(
+                    availableY = available.y,
+                    travelPx = chromeTravelPx,
+                    allowCollapse = pastTop,
+                )
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val state = chromeState ?: return Velocity.Zero
+                val nearTop = gridState.firstVisibleItemIndex == 0 &&
+                    gridState.firstVisibleItemScrollOffset < topGuardPx.toInt()
+                state.settle(forceReveal = nearTop, animate = chromeMotion)
+                return Velocity.Zero
+            }
+        }
+    }
 
     val shouldLoadMore by remember(gridState, comicList.size, headerItemCount) {
         derivedStateOf {
@@ -321,6 +384,75 @@ internal fun HomeScreen(
     }
     val cardRisePx = with(density) { 8.dp.toPx() }
 
+    val edgeBackGuardPx = with(density) { 8.dp.toPx() }
+    val scrubCommitTravelPx = with(density) { 36.dp.toPx() }
+    var containerHeightPx by remember { mutableStateOf(0f) }
+    val currentDialMode = remember(homeState.selectedCategoryId, promoteSections.size) {
+        resolveDialModeForState(homeState, promoteSections.isNotEmpty())
+    }
+
+    val rightSwipeDialModifier = if (dialState != null && onDialAction != null) {
+        Modifier
+            .onSizeChanged { containerHeightPx = it.height.toFloat() }
+            .pointerInput(dialState, onDialAction, currentDialMode, edgeBackGuardPx, scrubCommitTravelPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (dialState.isOpen || down.position.x < edgeBackGuardPx) return@awaitEachGesture
+                    val startPos = down.position
+                    var triggered = false
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+
+                        if (!change.pressed) {
+                            if (triggered) {
+                                val canCommit = dialState.canCommitOnScrubRelease(scrubCommitTravelPx)
+                                val chosenAction = dialState.hoveredOuterAction
+                                if (canCommit && chosenAction != null) {
+                                    AppHaptics.confirm()
+                                    onDialAction(chosenAction)
+                                    dialState.finishLiveScrub(shouldClose = true)
+                                } else {
+                                    dialState.finishLiveScrub(shouldClose = false)
+                                }
+                            }
+                            break
+                        }
+
+                        if (!triggered) {
+                            if (change.isConsumed) break
+                            val dx = change.position.x - startPos.x
+                            val dy = change.position.y - startPos.y
+                            val slop = viewConfiguration.touchSlop
+                            if (abs(dy) > slop && abs(dy) >= abs(dx)) {
+                                break
+                            }
+                            if (dx < -slop && abs(dx) > abs(dy)) {
+                                break
+                            }
+                            if (dx > slop && dx > abs(dy) * 1.3f) {
+                                triggered = true
+                                change.consume()
+                                val height = containerHeightPx.coerceAtLeast(1f)
+                                chromeState?.reveal(animate = motion)
+                                dialState.startRightSwipeScrub(
+                                    initialMode = currentDialMode,
+                                    originYFraction = startPos.y / height,
+                                    pointerInWindow = change.position,
+                                )
+                            }
+                        } else {
+                            change.consume()
+                            dialState.updateLiveScrub(change.position)
+                        }
+                    }
+                }
+            }
+    } else {
+        Modifier
+    }
+
     CompositionLocalProvider(LocalComicGridScrolling provides isGridScrolling) {
         com.par9uet.jm.ui.components.HitonseePullToRefreshBox(
             isRefreshing = selectedState?.isRefreshing == true,
@@ -328,9 +460,15 @@ internal fun HomeScreen(
             state = pullRefreshState,
             isError = selectedState?.isError == true,
             indicatorTopPadding = topContentPadding,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(homeChromeNestedScroll),
         ) {
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(rightSwipeDialModifier),
+            ) {
                 LazyVerticalGrid(
                     modifier = Modifier.fillMaxSize(),
                     state = gridState,
@@ -343,63 +481,10 @@ internal fun HomeScreen(
                     contentPadding = PaddingValues(
                         start = 10.dp,
                         end = 10.dp,
-                        top = topContentPadding,
+                        top = topContentPadding + 4.dp,
                         bottom = 16.dp + bottomContentPadding,
                     ),
                 ) {
-                    item(key = "home_channel_sub_bar", span = { GridItemSpan(maxLineSpan) }) {
-                        val subSlidePx = with(density) { 14.dp.roundToPx() }
-                        AnimatedContent(
-                            targetState = activeChannel,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .animateContentSize(
-                                    animationSpec = if (motion) {
-                                        spring(dampingRatio = 0.88f, stiffness = 520f)
-                                    } else {
-                                        tween(0)
-                                    },
-                                ),
-                            transitionSpec = {
-                                if (!motion) {
-                                    fadeIn(tween(0)) togetherWith fadeOut(tween(0))
-                                } else {
-                                    val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
-                                    (fadeIn(tween(170, easing = FastOutSlowInEasing)) +
-                                        slideInHorizontally(tween(180, easing = FastOutSlowInEasing)) { dir * subSlidePx }) togetherWith
-                                        (fadeOut(tween(110)) +
-                                            slideOutHorizontally(tween(140)) { -dir * subSlidePx })
-                                }
-                            },
-                            label = "home-channel-subbar-transition",
-                        ) { channel ->
-                            when (channel) {
-                                HomePrimaryChannel.DISCOVER -> HomeDiscoverSubBar(
-                                    selectedCategoryId = selectedCategoryId,
-                                    discoverMode = homeState.discoverMode,
-                                    promoteSections = promoteSections,
-                                    subtitleHint = selectedState?.subtitleHint,
-                                    promoteMenuState = promoteMenuState,
-                                    onSelectLatest = { homeViewModel.selectHomeCategory(HomeViewModel.CATEGORY_LATEST) },
-                                    onSelectDiscoverMode = { homeViewModel.selectDiscoverMode(it) },
-                                    onSelectPromote = { homeViewModel.selectHomeCategory(it) },
-                                    onRefreshDiscover = { homeViewModel.refreshSelectedHomeCategory(isUserPull = true) },
-                                )
-
-                                HomePrimaryChannel.RANKING -> HomeRankingSubBar(
-                                    selectedBoard = homeState.rankingBoard,
-                                    onSelectBoard = { homeViewModel.selectRankingBoard(it) },
-                                )
-
-                                HomePrimaryChannel.BROWSE -> HomeBrowseSubBar(
-                                    selectedGenre = homeState.browseGenre,
-                                    selectedOrder = homeState.browseOrder,
-                                    sortMenuState = browseSortMenuState,
-                                    onSelectGenre = { homeViewModel.selectBrowseFilter(genre = it) },
-                                )
-                            }
-                        }
-                    }
 
                     if (selectedState?.isLoading == true && currentContent.isEmpty()) {
                         items(CATEGORY_LOADING_SKELETON_COUNT) {
@@ -524,6 +609,27 @@ internal fun HomeScreen(
                     topPadding = topContentPadding,
                     bottomPadding = bottomContentPadding,
                 )
+
+                // 左缘极微弱工业导引丝：跟随当前拨盘配色，滚动或打开拨盘时自动隐去
+                if (dialState != null) {
+                    val edgeHintAlpha by animateFloatAsState(
+                        targetValue = if (!dialState.isOpen && !gridState.isScrollInProgress) 0.42f else 0f,
+                        animationSpec = tween(durationMillis = if (motion) 220 else 0),
+                        label = "home-left-dial-edge-hint",
+                    )
+                    if (edgeHintAlpha > 0.01f) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterStart)
+                                .padding(start = 2.5.dp)
+                                .width(2.dp)
+                                .height(42.dp)
+                                .graphicsLayer { alpha = edgeHintAlpha }
+                                .clip(CircleShape)
+                                .background(OpticalMonoDialPalette.accent),
+                        )
+                    }
+                }
             }
         }
     }
@@ -722,6 +828,206 @@ private fun HomeDiscoverSubBar(
                         fontSize = 11.5.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.58f),
                     )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 无框丝绸羽化顶栏（与底栏 8 段非线性纯黑渐变上下镜像对称）：
+ * - 零方框、零硬边、零状态栏缝隙；
+ * - 左端：单色光学双环拨盘图标 + 当前频道名（点击呼出拨盘）；
+ * - 中段整片留白 + 右端搜索图标：全宽大片触区直达搜索（分类页右端切排序，探索页右端换一批）。
+ */
+@Composable
+internal fun HomeEhViewerSearchBar(
+    statusBarInset: Dp,
+    channelLabel: String,
+    selectedCategoryId: String?,
+    browseOrderLabel: String,
+    browseSortMenuState: GlassAnchoredMenuState?,
+    interactive: Boolean = true,
+    onOpenDial: () -> Unit,
+    onSearch: () -> Unit,
+    onRefreshDiscover: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val bgColor = MaterialTheme.colorScheme.background
+    val topFeather = remember(bgColor) {
+        Brush.verticalGradient(
+            0.00f to bgColor,
+            0.12f to bgColor.copy(alpha = 0.94f),
+            0.26f to bgColor.copy(alpha = 0.82f),
+            0.44f to bgColor.copy(alpha = 0.58f),
+            0.62f to bgColor.copy(alpha = 0.30f),
+            0.78f to bgColor.copy(alpha = 0.11f),
+            0.90f to bgColor.copy(alpha = 0.03f),
+            1.00f to Color.Transparent,
+        )
+    }
+    val isBrowse = selectedCategoryId == HomeViewModel.CATEGORY_BROWSE
+    val isDiscover = selectedCategoryId == HomeViewModel.CATEGORY_DISCOVER
+    val featherTail = 24.dp
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(statusBarInset + 56.dp + featherTail)
+            .background(topFeather)
+            .padding(top = statusBarInset, bottom = featherTail, start = 12.dp, end = 6.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(56.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // 左端：单色光学双环图标 + 当前频道名（点击呼出拨盘）
+            Row(
+                modifier = Modifier
+                    .height(48.dp)
+                    .clickable(
+                        enabled = interactive,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onOpenDial,
+                    )
+                    .semantics {
+                        contentDescription = "打开频道拨盘"
+                        role = Role.Button
+                    }
+                    .padding(end = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                HomeDialTriggerIcon(
+                    tint = Color(0xFFE8E8EE),
+                    accentColor = OpticalMonoDialPalette.accent,
+                )
+                Text(
+                    text = channelLabel,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = (-0.2).sp,
+                    color = Color(0xFFF5F5F7),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            // 中段透明大片触区：轻点任意空白直达搜索，无视觉方框负担
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(48.dp)
+                    .clickable(
+                        enabled = interactive,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onSearch,
+                    )
+                    .semantics {
+                        contentDescription = TEXT_SEARCH
+                        role = Role.Button
+                    },
+            )
+
+            // 右端：极简无框裸功能键（分类=排序、探索=换一批、其余=搜索微标）
+            when {
+                isBrowse -> {
+                    Row(
+                        modifier = Modifier
+                            .height(44.dp)
+                            .then(
+                                if (browseSortMenuState != null) {
+                                    Modifier.glassMenuAnchor(browseSortMenuState)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .clickable(
+                                enabled = interactive,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClick = { browseSortMenuState?.open() },
+                            )
+                            .semantics {
+                                contentDescription = "切换排序"
+                                role = Role.Button
+                            }
+                            .padding(horizontal = 10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.Sort,
+                            contentDescription = null,
+                            tint = Color(0xFFD6D6DC),
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Text(
+                            text = browseOrderLabel,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = Color(0xFFD6D6DC),
+                            maxLines = 1,
+                        )
+                    }
+                }
+
+                isDiscover -> {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable(
+                                enabled = interactive,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                role = Role.Button,
+                                onClick = {
+                                    AppHaptics.tick()
+                                    onRefreshDiscover()
+                                },
+                            )
+                            .semantics {
+                                contentDescription = "换一批"
+                                role = Role.Button
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Refresh,
+                            contentDescription = null,
+                            tint = Color(0xFFD6D6DC),
+                            modifier = Modifier.size(22.dp),
+                        )
+                    }
+                }
+
+                else -> {
+                    Box(
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable(
+                                enabled = interactive,
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = onSearch,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Search,
+                            contentDescription = null,
+                            tint = Color(0xFFD6D6DC),
+                            modifier = Modifier.size(23.dp),
+                        )
+                    }
                 }
             }
         }

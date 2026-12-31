@@ -310,4 +310,26 @@ class SearchViewModelTest {
 
         assertNull(memory.position(key))
     }
+
+    @Test
+    fun stackedResultEntriesPreserveIndependentSortAndDateFiltersOnBack() = runTest(scheduler) {
+        val vm = buildVm(FakeComicRepository())
+
+        // 第一层结果页：巨乳，调整为最多喜欢 + 2025年
+        vm.enterSearchResult("巨乳", emptyList(), entryId = "entry-1")
+        vm.changeSearchComicOrderFilter(ComicSearchOrderFilter.MOST_VIEWED)
+        vm.changeSearchComicDateFilter(year = "2025", month = "")
+
+        // 第二层结果页：女仆（全新结果页应默认最新且无日期筛选，不继承第一层）
+        vm.enterSearchResult("女仆", emptyList(), entryId = "entry-2")
+        assertEquals("女仆", vm.searchComicFilterState.value.searchContent)
+        assertEquals(ComicSearchOrderFilter.NEWEST, vm.searchComicFilterState.value.order)
+        assertEquals("", vm.searchComicFilterState.value.year)
+
+        // 逐级返回第一层：完整恢复第一层的排序与年份
+        vm.enterSearchResult("巨乳", emptyList(), entryId = "entry-1")
+        assertEquals("巨乳", vm.searchComicFilterState.value.searchContent)
+        assertEquals(ComicSearchOrderFilter.MOST_VIEWED, vm.searchComicFilterState.value.order)
+        assertEquals("2025", vm.searchComicFilterState.value.year)
+    }
 }

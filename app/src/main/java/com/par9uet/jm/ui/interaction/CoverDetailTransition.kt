@@ -1,8 +1,9 @@
 package com.par9uet.jm.ui.interaction
 
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -11,13 +12,16 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -39,6 +43,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import com.par9uet.jm.core.AppHaptics
 import com.par9uet.jm.ui.models.DetailEntryControl
 import com.par9uet.jm.ui.models.LocalDetailEntry
 import com.par9uet.jm.ui.models.DetailMotionControl
@@ -51,6 +57,8 @@ import com.par9uet.jm.ui.navigation.HierarchicalBackHandler
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.first
@@ -109,17 +117,20 @@ internal class DetailMotion(
     private var pendingExit: (() -> Unit)? = null
     private var offset = Offset.Zero
     private var direction = 0f
+    private var crossedDismissThreshold = false
 
-    private fun animate(to: CoverPose, duration: Int, finish: () -> Unit = {}) {
+    private fun animateToRest(finish: () -> Unit = {}) {
         animation?.cancel()
         val start = pose
         busy = true
         animation = scope.launch {
             val fraction = Animatable(0f)
-            fraction.animateTo(1f, tween(if (motionEnabled()) duration else 0, easing = CoverEasing)) {
-                pose = start.interpolate(to, value)
+            if (motionEnabled()) {
+                fraction.animateTo(1f, spring(dampingRatio = 0.80f, stiffness = 520f)) {
+                    pose = start.interpolate(CoverPose(), value)
+                }
             }
-            pose = to
+            pose = CoverPose()
             busy = false
             finish()
         }
@@ -130,16 +141,30 @@ internal class DetailMotion(
             // Glass owns a separate ComposeView. Give its first layout a bounded opportunity;
             // errors or missing data must never leave the page waiting for a cover forever.
             withTimeoutOrNull(160) { snapshotFlow { cover }.first { it != null } }
-            val progress = Animatable(0f)
-            progress.animateTo(1f, tween(if (motionEnabled()) CoverEnterMillis else 0, easing = CoverEasing)) {
-                coverProgress = value
+            if (!motionEnabled()) {
+                coverProgress = 1f
+                contentProgress = 1f
+                busy = false
+                return@launch
             }
-            coverProgress = 1f
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(if (motionEnabled()) DetailContentEnterMillis else 0, easing = CoverEasing)) {
-                contentProgress = value
+            // 封面飞入与详情内容微上浮并行交错（后半程重叠），告别两段式割裂停顿
+            coroutineScope {
+                launch {
+                    val progress = Animatable(0f)
+                    progress.animateTo(1f, tween(250, easing = CoverEasing)) {
+                        coverProgress = value
+                    }
+                    coverProgress = 1f
+                }
+                launch {
+                    delay(105L)
+                    val progress = Animatable(0f)
+                    progress.animateTo(1f, tween(175, easing = CoverEasing)) {
+                        contentProgress = value
+                    }
+                    contentProgress = 1f
+                }
             }
-            contentProgress = 1f
             busy = false
         }
     }
@@ -148,6 +173,7 @@ internal class DetailMotion(
         dragging = true
         offset = Offset.Zero
         direction = 0f
+        crossedDismissThreshold = false
         return true
     }
     fun drag(delta: Offset) {
@@ -155,17 +181,29 @@ internal class DetailMotion(
         if (direction == 0f && delta.y != 0f) direction = sign(delta.y)
         offset += delta
         pose = coverDragPose(offset, height, direction)
+        val nowCrossed = height > 0f && offset.y * direction > 0f && abs(offset.y) > height * 0.18f
+        if (nowCrossed != crossedDismissThreshold) {
+            crossedDismissThreshold = nowCrossed
+            AppHaptics.tick()
+        }
+    }
+    fun dragHorizontalFollow(dx: Float) {
+        if (!dragging || abs(dx) < 0.1f) return
+        offset = Offset(offset.x + dx, offset.y)
+        pose = coverDragPose(offset, height, direction)
     }
     fun release(velocityY: Float, onExit: () -> Unit) {
         if (!dragging) return
         dragging = false
+        crossedDismissThreshold = false
         if (!dragBlocked && offset.y * direction > 0f && shouldDismissCover(offset.y, velocityY, height, density)) dismiss(onExit)
-        else animate(CoverPose(), CoverReturnMillis)
+        else animateToRest()
     }
     fun cancelDrag() {
         if (!dragging) return
         dragging = false
-        animate(CoverPose(), CoverReturnMillis)
+        crossedDismissThreshold = false
+        animateToRest()
     }
     override fun dismiss(after: () -> Unit) {
         if (exiting) return
@@ -173,12 +211,15 @@ internal class DetailMotion(
         returnCoverVisible = coverHasVisiblePixels(visibleCover?.invoke(), viewport())
         exiting = true
         dragging = false
+        crossedDismissThreshold = false
         animation?.cancel()
         busy = true
         animation = scope.launch {
             val start = contentProgress
+            val draggedAlready = pose.scale < 0.96f
+            val fadeMs = if (draggedAlready) 52 else DetailContentExitMillis
             if (start > 0f) {
-                Animatable(start).animateTo(0f, tween(if (motionEnabled()) (DetailContentExitMillis * start).toInt() else 0,
+                Animatable(start).animateTo(0f, tween(if (motionEnabled()) (fadeMs * start).toInt() else 0,
                     easing = LinearEasing)) { contentProgress = value }
             }
             contentProgress = 0f
@@ -337,8 +378,10 @@ internal fun CoverDetailTransition(
                             (motion.dragging || abs(touch.travelled.y) > abs(touch.travelled.x))
                         ) {
                             if (motion.dragging) {
-                                // Nested scroll already applied this event when the pointer is over a scroller.
-                                if (before == motion.pose) motion.drag(delta)
+                                // Nested scroll already applied Y; allow subtle damped horizontal follow so
+                                // the sheet glides organically with the thumb instead of locking to a rigid rail.
+                                if (before == motion.pose) motion.drag(Offset(delta.x * 0.42f, delta.y))
+                                else motion.dragHorizontalFollow(delta.x * 0.34f)
                                 change.consume()
                                 owned = true
                             } else if (motion.beginDrag()) {
@@ -365,9 +408,18 @@ internal fun CoverDetailTransition(
             }
         }
         val backgroundColor = androidx.compose.material3.MaterialTheme.colorScheme.background
+        val dragFraction = ((1f - motion.pose.scale) / 0.30f).coerceIn(0f, 1f)
+        val dynamicCornerDp = if (motion.coverProgress >= 0.999f) (28f * dragFraction) else 0f
         Box(Modifier.fillMaxSize().onGloballyPositioned { windowPosition = it.positionInWindow() }
             .background(backgroundColor)) {
-            source?.background?.let { Image(it, null, Modifier.fillMaxSize().drawWithContent {
+            source?.background?.let { Image(it, null, Modifier.fillMaxSize().graphicsLayer {
+                // 下拉退回时底层页面同步反向景深呼吸（0.955 -> 1.00），立体迎上
+                if (motion.coverProgress >= 0.999f && dragFraction > 0.002f) {
+                    val bgScale = 0.955f + 0.045f * dragFraction
+                    scaleX = bgScale
+                    scaleY = bgScale
+                }
+            }.drawWithContent {
                 drawContent()
                 // The thumbnail now belongs to the flying layer, so do not leave a second copy.
                 if (motion.coverInFlight && motion.returnCoverVisible && sourceBounds != null) {
@@ -383,10 +435,22 @@ internal fun CoverDetailTransition(
                     scaleX = motion.pose.scale; scaleY = motion.pose.scale
                     translationX = motion.pose.x; translationY = motion.pose.y
                     clip = true
-                    shape = DetailRevealShape(motion.coverProgress)
+                    shape = if (dynamicCornerDp > 0.25f) {
+                        RoundedCornerShape(dynamicCornerDp.dp)
+                    } else {
+                        DetailRevealShape(motion.coverProgress)
+                    }
                 }.drawWithContent {
                     backdropLayer.record { this@drawWithContent.drawContent() }
                     drawLayer(backdropLayer)
+                    if (dynamicCornerDp > 0.5f) {
+                        val r = dynamicCornerDp.dp.toPx()
+                        drawRoundRect(
+                            color = Color.White.copy(alpha = 0.14f * dragFraction),
+                            cornerRadius = CornerRadius(r, r),
+                            style = Stroke(width = 0.75.dp.toPx()),
+                        )
+                    }
                 }) { content() }
             }
             if (motion.coverInFlight && motion.returnCoverVisible) {

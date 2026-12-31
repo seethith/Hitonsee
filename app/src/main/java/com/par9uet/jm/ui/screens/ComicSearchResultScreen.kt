@@ -189,14 +189,9 @@ fun ComicSearchResultScreen(
     }
 
     fun navigateToSearchEditor() {
-        val previousRoute = mainNavController.previousBackStackEntry?.destination?.route.orEmpty()
-        val previousIsSearchEditor = previousRoute == "comicSearch" || previousRoute.startsWith("comicSearch?")
-        if (previousIsSearchEditor && mainNavController.popBackStack()) return
-
-        mainNavController.popBackStack()
-        mainNavController.navigate(editRoute()) {
-            launchSingleTop = true
-        }
+        // 无损返回栈：打开搜索框时始终压栈，绝不 popBackStack() 销毁当前结果页；
+        // 从搜索框点返回可原样退回当前漫画列表与滚动位置。
+        mainNavController.navigate(editRoute())
     }
 
     fun navigateBackToOrigin() {

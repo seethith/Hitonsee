@@ -1,8 +1,10 @@
 package com.par9uet.jm.ui.screens.tabScreen
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
@@ -67,6 +69,7 @@ import com.par9uet.jm.ui.glass.rememberGlassAnchoredMenuState
 import com.par9uet.jm.favorites.model.FavoritesIntent
 import com.par9uet.jm.favorites.presentation.FavoritesViewModel
 import com.par9uet.jm.ui.interaction.ScrollAwareNavigationState
+import com.par9uet.jm.ui.interaction.ScrollLinkedChromeState
 import com.par9uet.jm.ui.interaction.motionEnabled
 import com.par9uet.jm.ui.screens.TabletLayoutMinWidth
 import com.par9uet.jm.session.SessionReadiness
@@ -74,11 +77,16 @@ import com.par9uet.jm.ui.navigation.MainTab
 import com.par9uet.jm.ui.navigation.NavigationMotion
 import com.par9uet.jm.ui.navigation.openLoginForGuestTab
 import com.par9uet.jm.ui.navigation.shouldIgnoreTabSelection
+import com.par9uet.jm.ui.screens.HomeArcRadialWheelOverlay
+import com.par9uet.jm.ui.screens.HomeDialAction
+import com.par9uet.jm.ui.screens.HomeEhViewerSearchBar
 import com.par9uet.jm.ui.screens.HomePrimaryChannel
 import com.par9uet.jm.ui.screens.HomeScreen
-import com.par9uet.jm.ui.screens.HomeGlassTopBar
 import com.par9uet.jm.ui.screens.FavoritesModalHost
+import com.par9uet.jm.ui.screens.rememberHomeArcDialState
+import com.par9uet.jm.ui.screens.resolveDialModeForState
 import com.par9uet.jm.ui.screens.resolveHomePrimaryChannel
+import com.par9uet.jm.ui.screens.resolveMinimalHomeTopTitle
 import com.par9uet.jm.ui.navigation.LocalMainNavController
 import com.par9uet.jm.ui.models.LocalTabletLayoutEnabled
 import com.par9uet.jm.ui.components.LocalCoverWorkActive
@@ -129,11 +137,34 @@ fun TabScreen(
     }
     val homePromoteMenuState = rememberGlassAnchoredMenuState()
     val homeBrowseSortMenuState = rememberGlassAnchoredMenuState()
+    val homeDialState = rememberHomeArcDialState()
     var homeHeaderScrollFraction by remember { mutableFloatStateOf(0f) }
+    val homeChromeState = remember(coroutineScope) { ScrollLinkedChromeState(coroutineScope) }
+    val favoritesChromeState = remember(coroutineScope) { ScrollLinkedChromeState(coroutineScope) }
+    DisposableEffect(homeChromeState, favoritesChromeState) {
+        onDispose {
+            homeChromeState.dispose()
+            favoritesChromeState.dispose()
+        }
+    }
+    var favoritesFolderDeckExpanded by remember { mutableStateOf(false) }
     val favoritesFolderMenuState = rememberGlassAnchoredMenuState()
     val favoritesState by favoritesViewModel.folderUiState.collectAsState()
+    val favoritesFolderPreviews by favoritesViewModel.folderPreviews.collectAsState()
     val selectedFavoriteFolderId = favoritesState.selectedFolderId
     val favoriteFolderList = favoritesState.folders
+
+    fun dispatchHomeDialAction(action: HomeDialAction) {
+        homeChromeState.reveal(animate = true)
+        when (action) {
+            is HomeDialAction.SelectCategory -> homeViewModel.selectHomeCategory(action.categoryId)
+            is HomeDialAction.SelectRankingBoard -> homeViewModel.selectRankingBoard(action.board)
+            is HomeDialAction.SelectBrowseGenre -> homeViewModel.selectBrowseFilter(genre = action.genre)
+            is HomeDialAction.SelectDiscover -> homeViewModel.selectDiscoverMode(action.mode)
+            HomeDialAction.OpenWeekly -> onHomeWeekly()
+            HomeDialAction.OpenDinner -> onHomeDinner()
+        }
+    }
 
     // Only one programmatic pager animation may run at a time; the last click wins.
     var tabNavigationJob by remember { mutableStateOf<Job?>(null) }
@@ -150,8 +181,16 @@ fun TabScreen(
 
     LaunchedEffect(selectedTab) {
         favoritesFolderMenuState.dismiss()
+        favoritesFolderDeckExpanded = false
         homePromoteMenuState.dismiss()
         homeBrowseSortMenuState.dismiss()
+        if (selectedTab != MainTab.Home) {
+            homeDialState.dismiss()
+            homeChromeState.reveal(animate = false)
+        }
+        if (selectedTab != MainTab.Collect) {
+            favoritesChromeState.reveal(animate = false)
+        }
     }
 
     fun selectTab(tab: MainTab) {
@@ -260,7 +299,7 @@ fun TabScreen(
                 // There are only three primary pages; retain them to preserve scroll and
                 // paging composition state without recreating work on every tab switch.
                 beyondViewportPageCount = MainTab.ordered.lastIndex,
-                userScrollEnabled = true,
+                userScrollEnabled = !homeDialState.isOpen && !favoritesFolderDeckExpanded,
             ) { page ->
                 val coverWorkActive by remember(pagerState, page) {
                     derivedStateOf {
@@ -291,12 +330,16 @@ fun TabScreen(
                                 promoteMenuState = homePromoteMenuState,
                                 browseSortMenuState = homeBrowseSortMenuState,
                                 onScrollFractionChange = { homeHeaderScrollFraction = it },
+                                dialState = homeDialState,
+                                onDialAction = ::dispatchHomeDialAction,
+                                chromeState = homeChromeState,
                             )
                             MainTab.Collect -> if (canShowAuthenticatedUi) {
                                 UserCollectComicScreen(
                                     favoritesViewModel = favoritesViewModel,
                                     topContentPadding = favoritesTopContentPadding,
                                     bottomContentPadding = contentBottomPadding,
+                                    chromeState = favoritesChromeState,
                                 )
                             } else {
                                 Column(
@@ -325,45 +368,73 @@ fun TabScreen(
             }
         }
 
-        // 手机/平板共用玻璃 chrome；差别只在侧栏 vs 底栏。
+        // 手机/平板共用 1:1 像素跟手丝绸 chrome（绘制期读浮点，零重组）
+        val minimalHomeTitle = remember(homeState, homePromoteSections) {
+            resolveMinimalHomeTopTitle(homeState, homePromoteSections)
+        }
+        val currentDialMode = remember(homeState.selectedCategoryId, homePromoteSections.size) {
+            resolveDialModeForState(homeState, homePromoteSections.isNotEmpty())
+        }
+
         val glassChrome: @Composable () -> Unit = {
             Box(Modifier.fillMaxSize()) {
                 if (selectedTab == MainTab.Home) {
-                    HomeGlassTopBar(
+                    HomeEhViewerSearchBar(
                         statusBarInset = statusBarInset,
-                        activeChannel = activeHomeChannel,
-                        onSelectChannel = { channel ->
-                            when (channel) {
-                                HomePrimaryChannel.DISCOVER -> {
-                                    if (activeHomeChannel != HomePrimaryChannel.DISCOVER) {
-                                        val fallback = homePromoteSections.firstOrNull()?.id
-                                            ?: HomeViewModel.CATEGORY_LATEST
-                                        val target = lastDiscoverCategoryId
-                                            ?.takeIf { id -> homeState.categories.any { it.id == id } }
-                                            ?: fallback
-                                        homeViewModel.selectHomeCategory(target)
-                                    }
-                                }
-
-                                HomePrimaryChannel.RANKING ->
-                                    homeViewModel.selectHomeCategory(HomeViewModel.CATEGORY_RANKING)
-
-                                HomePrimaryChannel.BROWSE ->
-                                    homeViewModel.selectHomeCategory(HomeViewModel.CATEGORY_BROWSE)
-                            }
+                        channelLabel = minimalHomeTitle,
+                        selectedCategoryId = homeState.selectedCategoryId,
+                        browseOrderLabel = homeState.browseOrder.label,
+                        browseSortMenuState = homeBrowseSortMenuState,
+                        interactive = !homeDialState.isOpen && homeChromeState.isMostlyVisible,
+                        onOpenDial = {
+                            homeChromeState.reveal(animate = true)
+                            homeDialState.openFromButton(currentDialMode)
                         },
-                        backdropAlpha = homeHeaderScrollFraction,
-                        modifier = Modifier.align(Alignment.TopCenter),
                         onSearch = onHomeSearch,
-                        onDinner = onHomeDinner,
-                        onWeekly = onHomeWeekly,
+                        onRefreshDiscover = { homeViewModel.refreshSelectedHomeCategory(isUserPull = true) },
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .graphicsLayer {
+                                val collapse = if (homeDialState.isOpen) 0f else homeChromeState.collapseFraction
+                                val hideOffsetPx = statusBarInset.toPx() + 84.dp.toPx()
+                                translationY = -collapse * hideOffsetPx
+                                alpha = (1f - collapse * 1.15f).coerceIn(0f, 1f)
+                            },
                     )
                 } else if (selectedTab == MainTab.Collect && canShowAuthenticatedUi) {
+                    FavoritesVisualFolderDeckOverlay(
+                        expanded = favoritesFolderDeckExpanded,
+                        topBarBottomOffset = statusBarInset + 54.dp,
+                        selectedFolderId = selectedFavoriteFolderId,
+                        folders = favoriteFolderList,
+                        folderPreviews = favoritesFolderPreviews,
+                        onSelectFolder = { folderId ->
+                            favoritesViewModel.onIntent(FavoritesIntent.FolderSelected(folderId))
+                        },
+                        onManageFolders = {
+                            favoritesViewModel.onIntent(FavoritesIntent.FolderManagementOpened)
+                        },
+                        onDismiss = { favoritesFolderDeckExpanded = false },
+                    )
                     FavoritesVariableGlassTopBar(
                         statusBarInset = statusBarInset,
                         favoritesViewModel = favoritesViewModel,
                         folderMenuState = favoritesFolderMenuState,
-                        modifier = Modifier.align(Alignment.TopCenter),
+                        folderDeckExpanded = favoritesFolderDeckExpanded,
+                        onToggleFolderDeck = {
+                            favoritesChromeState.reveal(animate = true)
+                            favoritesFolderDeckExpanded = !favoritesFolderDeckExpanded
+                        },
+                        onDismissFolderDeck = { favoritesFolderDeckExpanded = false },
+                        interactive = favoritesFolderDeckExpanded || favoritesChromeState.isMostlyVisible,
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .graphicsLayer {
+                                val collapse = if (favoritesFolderDeckExpanded) 0f else favoritesChromeState.collapseFraction
+                                val hideOffsetPx = statusBarInset.toPx() + 84.dp.toPx()
+                                translationY = -collapse * hideOffsetPx
+                                alpha = (1f - collapse * 1.15f).coerceIn(0f, 1f)
+                            },
                     )
                 } else if (selectedTab == MainTab.Settings) {
                     val settingsBg = MaterialTheme.colorScheme.background
@@ -411,34 +482,35 @@ fun TabScreen(
                         .coerceIn(0f, MainTab.ordered.lastIndex.toFloat())
                     BottomNavigationBarComponent(
                         selectedTab = selectedTab,
-                        onTabSelected = ::selectTab,
+                        onTabSelected = { tab ->
+                            val canTap = when (selectedTab) {
+                                MainTab.Home -> homeDialState.isOpen || homeChromeState.isMostlyVisible
+                                MainTab.Collect -> !canShowAuthenticatedUi || favoritesFolderDeckExpanded || favoritesChromeState.isMostlyVisible
+                                MainTab.Settings -> true
+                            }
+                            if (canTap) selectTab(tab)
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .align(Alignment.BottomCenter),
+                            .align(Alignment.BottomCenter)
+                            .graphicsLayer {
+                                val swipeReveal = 1f - (kotlin.math.abs(pagerState.currentPageOffsetFraction) / 0.16f).coerceIn(0f, 1f)
+                                val collapse = when {
+                                    selectedTab == MainTab.Home && !homeDialState.isOpen ->
+                                        homeChromeState.collapseFraction * swipeReveal
+                                    selectedTab == MainTab.Collect && canShowAuthenticatedUi && !favoritesFolderDeckExpanded ->
+                                        favoritesChromeState.collapseFraction * swipeReveal
+                                    else -> 0f
+                                }
+                                val hideOffsetPx = 92.dp.toPx() + navigationBarInset.toPx()
+                                translationY = collapse * hideOffsetPx
+                                alpha = (1f - collapse * 1.15f).coerceIn(0f, 1f)
+                            },
                         navigationBarInset = navigationBarInset,
                         pagerPosition = livePagerPosition,
                     )
                 }
                 if (selectedTab == MainTab.Home) {
-                    GlassAnchoredMenu(
-                        state = homePromoteMenuState,
-                        surfaceId = "home-promote-glass-menu",
-                        alignment = GlassMenuAlignment.START,
-                        width = 216.dp,
-                        menuMaxHeight = anchoredMenuMaxHeight,
-                    ) {
-                        homePromoteSections.forEach { section ->
-                            GlassMenuItem(
-                                text = section.title,
-                                leadingIcon = Icons.Rounded.Explore,
-                                selected = section.id == homeState.selectedCategoryId,
-                                onClick = {
-                                    homePromoteMenuState.dismiss()
-                                    homeViewModel.selectHomeCategory(section.id)
-                                },
-                            )
-                        }
-                    }
                     GlassAnchoredMenu(
                         state = homeBrowseSortMenuState,
                         surfaceId = "home-browse-sort-glass-menu",
@@ -458,6 +530,12 @@ fun TabScreen(
                             )
                         }
                     }
+                    HomeArcRadialWheelOverlay(
+                        state = homeDialState,
+                        homeState = homeState,
+                        promoteSections = homePromoteSections,
+                        onAction = ::dispatchHomeDialAction,
+                    )
                 }
                 if (selectedTab == MainTab.Collect && canShowAuthenticatedUi) {
                     GlassAnchoredMenu(
@@ -502,46 +580,6 @@ fun TabScreen(
                                 favoritesViewModel.onIntent(FavoritesIntent.FolderManagementOpened)
                             },
                         )
-                    }
-                }
-                if (selectedTab == MainTab.Home) {
-                    GlassAnchoredMenu(
-                        state = homePromoteMenuState,
-                        surfaceId = "home-promote-glass-menu",
-                        alignment = GlassMenuAlignment.START,
-                        width = 216.dp,
-                        menuMaxHeight = anchoredMenuMaxHeight,
-                    ) {
-                        homePromoteSections.forEach { section ->
-                            GlassMenuItem(
-                                text = section.title,
-                                leadingIcon = Icons.Rounded.Explore,
-                                selected = section.id == homeState.selectedCategoryId,
-                                onClick = {
-                                    homePromoteMenuState.dismiss()
-                                    homeViewModel.selectHomeCategory(section.id)
-                                },
-                            )
-                        }
-                    }
-                    GlassAnchoredMenu(
-                        state = homeBrowseSortMenuState,
-                        surfaceId = "home-browse-sort-glass-menu",
-                        alignment = GlassMenuAlignment.END,
-                        width = 160.dp,
-                        menuMaxHeight = anchoredMenuMaxHeight,
-                    ) {
-                        HomeBrowseOrder.entries.forEach { order ->
-                            GlassMenuItem(
-                                text = order.label,
-                                leadingIcon = Icons.AutoMirrored.Rounded.Sort,
-                                selected = order == homeState.browseOrder,
-                                onClick = {
-                                    homeBrowseSortMenuState.dismiss()
-                                    homeViewModel.selectBrowseFilter(order = order)
-                                },
-                            )
-                        }
                     }
                 }
                 if (selectedTab == MainTab.Collect && canShowAuthenticatedUi) {

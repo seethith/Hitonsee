@@ -22,6 +22,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version_name: ${{ steps.apk.outputs.version_name }}
+      android_enabled: ${{ steps.signing.outputs.enabled }}
+      desktop_enabled: ${{ steps.signing.outputs.desktop_enabled }}
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -44,7 +46,14 @@ jobs:
         run: |
           set -euo pipefail
           name="$(grep '^VERSION_NAME=' version.properties | cut -d= -f2- | tr -d '[:space:]')"
+          desktop_name="$(grep '^DESKTOP_VERSION_NAME=' version.properties | cut -d= -f2- | tr -d '[:space:]' || true)"
           echo "version_name=${name}" >> "$GITHUB_OUTPUT"
+          if [ -z "${desktop_name}" ] || [ "${desktop_name}" = "${name}" ]; then
+            echo "desktop_enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "desktop_enabled=false" >> "$GITHUB_OUTPUT"
+            echo "Notice: DESKTOP_VERSION_NAME (${desktop_name}) != VERSION_NAME (${name}); skipping desktop release build."
+          fi
           if [ -n "${RELEASE_KEYSTORE_BASE64}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -110,6 +119,8 @@ jobs:
 
   build-macos:
     name: Build macOS Desktop DMG
+    needs: [build-android]
+    if: needs.build-android.outputs.desktop_enabled == 'true'
     runs-on: macos-latest
     steps:
       - name: Checkout
@@ -143,6 +154,8 @@ jobs:
 
   build-windows:
     name: Build Windows Desktop Installer (MSI & EXE)
+    needs: [build-android]
+    if: needs.build-android.outputs.desktop_enabled == 'true'
     runs-on: windows-latest
     steps:
       - name: Checkout
@@ -192,6 +205,7 @@ jobs:
   publish-release:
     name: Publish Multi-Platform Release
     needs: [build-android, build-macos, build-windows]
+    if: ${{ !cancelled() && (needs.build-android.outputs.android_enabled == 'true' || needs.build-android.outputs.desktop_enabled == 'true') }}
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts

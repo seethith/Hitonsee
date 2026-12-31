@@ -15,12 +15,12 @@ import androidx.compose.ui.unit.IntOffset
 import kotlin.math.roundToInt
 
 object NavigationMotion {
-    const val HierarchicalSpringStiffness = 620f
-    const val HierarchicalSpringDampingRatio = 0.96f
-    const val BackgroundParallaxFraction = 0.28f
-    const val BackgroundDepthScale = 0.965f
-    const val BackgroundDimAlpha = 0.42f
-    const val MainTabAnimationDurationMillis = 280
+    const val HierarchicalSpringStiffness = 560f
+    const val HierarchicalSpringDampingRatio = 0.88f
+    const val BackgroundParallaxFraction = 0.26f
+    const val BackgroundDepthScale = 0.955f
+    const val BackgroundDimAlpha = 0.48f
+    const val MainTabAnimationDurationMillis = 260
 
     val HierarchicalSpring: FiniteAnimationSpec<IntOffset> = spring(
         stiffness = HierarchicalSpringStiffness,

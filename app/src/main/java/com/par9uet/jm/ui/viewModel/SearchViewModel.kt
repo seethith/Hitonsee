@@ -78,6 +78,16 @@ class SearchViewModel(
      */
     private val searchPagersByQuery = LinkedHashMap<String, Flow<PagingData<Comic>>>()
 
+    private data class EntryFilterState(
+        val order: ComicSearchOrderFilter = ComicSearchOrderFilter.NEWEST,
+        val year: String = "",
+        val month: String = "",
+    )
+
+    /** 按 NavBackStackEntry.id 隔离每一层结果页的排序与年月筛选，深搜返回不串味。 */
+    private val entryFiltersById = LinkedHashMap<String, EntryFilterState>()
+    private var activeEntryId: String = ""
+
     /** 屏蔽标签变化时整体作废重建（分页源在构造时读取最新标签）。 */
     private val _searchPagerReload = MutableStateFlow(0)
 
@@ -150,6 +160,7 @@ class SearchViewModel(
         val current = _searchComicFilterState.value
         val next = current.copy(order = order)
         if (next == current) return
+        saveActiveEntryFilter(next)
         // revision 一起 bump：结果页用 revision 做 key，排序切换也必须换代收集。
         // 滚动位置不用管：位置 key 含排序维度，换排序即新 key，自然从顶部开始。
         _searchComicFilterState.value = next.copy(revision = current.revision + 1L)
@@ -163,11 +174,13 @@ class SearchViewModel(
         _searchComicIdState.update { null }
         val current = _searchComicFilterState.value
         if (current.year == year && current.month == month) return
-        _searchComicFilterState.value = current.copy(
+        val next = current.copy(
             year = year,
             month = month,
             revision = current.revision + 1L,
         )
+        saveActiveEntryFilter(next)
+        _searchComicFilterState.value = next
     }
 
     fun changeSearchComicContent(searchContent: String) {
@@ -196,24 +209,60 @@ class SearchViewModel(
      * 读写全局位置记录，跨查询往返（搜索→详情→作者搜索→返回旧搜索）时
      * 旧查询的位置自然还在，不需要任何代际归零/恢复逻辑。
      */
-    fun enterSearchResult(searchContent: String, excludedTags: List<String>) {
+    fun enterSearchResult(
+        searchContent: String,
+        excludedTags: List<String>,
+        entryId: String = "",
+    ) {
         _searchComicIdState.update { null }
         val current = _searchComicFilterState.value
-        val next = current.copy(
-            searchContent = searchContent,
-            excludedTags = excludedTags,
-        )
+        val next = if (entryId.isNotBlank()) {
+            activeEntryId = entryId
+            val saved = entryFiltersById[entryId] ?: EntryFilterState().also {
+                entryFiltersById[entryId] = it
+                trimEntryFilters()
+            }
+            current.copy(
+                searchContent = searchContent,
+                excludedTags = excludedTags,
+                order = saved.order,
+                year = saved.year,
+                month = saved.month,
+            )
+        } else {
+            current.copy(
+                searchContent = searchContent,
+                excludedTags = excludedTags,
+            )
+        }
         // 路由参数是搜索结果页的唯一查询来源，先把「收到的原始查询」落日志，
         // 否则空结果时无法区分「入口就没传关键词」与「上游返回空/推荐」。
         log(
             "SearchViewModel",
-            "enterSearchResult content=[$searchContent] excluded=${excludedTags.size} " +
+            "enterSearchResult entry=[$entryId] content=[$searchContent] excluded=${excludedTags.size} " +
                 "same=${next.matchesQuery(current)} revision=${current.revision}",
         )
         if (next.matchesQuery(current) && current.revision > 0L) {
             return
         }
         _searchComicFilterState.value = next.copy(revision = current.revision + 1L)
+    }
+
+    private fun saveActiveEntryFilter(filter: SearchComicFilter) {
+        val key = activeEntryId
+        if (key.isBlank()) return
+        entryFiltersById[key] = EntryFilterState(
+            order = filter.order,
+            year = filter.year,
+            month = filter.month,
+        )
+        trimEntryFilters()
+    }
+
+    private fun trimEntryFilters() {
+        while (entryFiltersById.size > MAX_ENTRY_FILTERS) {
+            entryFiltersById.remove(entryFiltersById.keys.first())
+        }
     }
 
     /**
@@ -234,6 +283,12 @@ class SearchViewModel(
         val nextFilter = current.copy(searchContent = searchContent, excludedTags = excludedTags)
         searchPagersByQuery.remove(nextFilter.queryKey())
         listPositionMemory.clear(searchListPositionKey(nextFilter.queryKey()))
+        val freshDefaultFilter = SearchComicFilter(
+            searchContent = searchContent,
+            excludedTags = excludedTags,
+        )
+        searchPagersByQuery.remove(freshDefaultFilter.queryKey())
+        listPositionMemory.clear(searchListPositionKey(freshDefaultFilter.queryKey()))
         _searchComicFilterState.value = nextFilter.copy(revision = current.revision + 1L)
     }
 
@@ -248,7 +303,8 @@ class SearchViewModel(
     }
 
     private companion object {
-        /** 按查询缓存的 Pager 上限；超过时最旧的作废，防止常驻内存无限增长。 */
-        const val MAX_CACHED_SEARCH_PAGERS = 8
+        /** 按查询缓存的 Pager 上限；提高至 24 层以支持连续深搜后逐级无损返回。 */
+        const val MAX_CACHED_SEARCH_PAGERS = 24
+        const val MAX_ENTRY_FILTERS = 48
     }
 }

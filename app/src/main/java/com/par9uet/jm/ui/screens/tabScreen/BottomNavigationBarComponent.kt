@@ -85,18 +85,23 @@ fun PrimaryGlassBottomBar(
     navigationBarInset: androidx.compose.ui.unit.Dp = 0.dp,
     pagerPosition: Float? = null,
 ) {
-    // 方向 3 · 纯黑无界羽化底栏：取消悬浮大药丸与毛玻璃泥巴糊底，
-    // 漫画封面自上方柔和溶入纯黑暗角，仅保留极简裸图标 + 跟手滑行的微型点睛光点。
+    // 丝绸级 8 段非线性 S 曲线底部羽化：彻底消除硬黑横带折痕，封面自然溶入纯黑
     val hapticFeedback = LocalHapticFeedback.current
     val bgColor = MaterialTheme.colorScheme.background
     val featherBrush = remember(bgColor) {
         Brush.verticalGradient(
-            0.0f to Color.Transparent,
-            0.40f to bgColor.copy(alpha = 0.86f),
-            1.0f to bgColor,
+            0.00f to Color.Transparent,
+            0.16f to bgColor.copy(alpha = 0.03f),
+            0.32f to bgColor.copy(alpha = 0.11f),
+            0.48f to bgColor.copy(alpha = 0.27f),
+            0.64f to bgColor.copy(alpha = 0.52f),
+            0.78f to bgColor.copy(alpha = 0.78f),
+            0.90f to bgColor.copy(alpha = 0.94f),
+            1.00f to bgColor,
         )
     }
     val barHeight = 52.dp
+    val featherHeadroom = 36.dp
     val animatedIndex by animateFloatAsState(
         targetValue = selectedTab.index.toFloat(),
         animationSpec = tween(
@@ -113,9 +118,9 @@ fun PrimaryGlassBottomBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(barHeight + 12.dp + navigationBarInset)
+            .height(barHeight + featherHeadroom + navigationBarInset)
             .background(featherBrush)
-            .padding(top = 12.dp, bottom = navigationBarInset),
+            .padding(top = featherHeadroom, bottom = navigationBarInset),
         contentAlignment = Alignment.BottomCenter,
     ) {
         BoxWithConstraints(
@@ -176,7 +181,7 @@ fun PrimaryGlassBottomBar(
                 }
             }
 
-            // 跟随 Pager 实时滑行并微拉伸的极简点睛光点
+            // 跟随 Pager 实时滑行并微拉伸的单色光学纯白点睛光点
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -188,7 +193,7 @@ fun PrimaryGlassBottomBar(
                     .size(dotWidth)
                     .graphicsLayer { scaleX = dotStretchX }
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(Color(0xFFF2F0EB)),
             )
         }
     }

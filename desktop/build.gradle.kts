@@ -16,7 +16,10 @@ val versionPropsProvider = providers
     }
 
 val versionNameProp = versionPropsProvider
-    .map { it.getProperty("VERSION_NAME", "1.0.0").trim() }
+    .map { props ->
+        val desktopVer = props.getProperty("DESKTOP_VERSION_NAME")?.trim().orEmpty()
+        desktopVer.ifBlank { props.getProperty("VERSION_NAME", "1.0.0").trim() }
+    }
     .orElse("1.0.0")
 
 kotlin {

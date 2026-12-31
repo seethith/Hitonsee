@@ -5,6 +5,13 @@ import com.par9uet.jm.data.models.Comic
 import com.par9uet.jm.data.models.FavoriteSortOrder
 import com.par9uet.jm.data.models.TagFilterLogic
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+
+/** 收藏夹可视化封面叠卡预览摘要：该夹本数 + 前 3 本代表封面 ID。 */
+data class FavoriteFolderPreview(
+    val count: Int = 0,
+    val coverComicIds: List<Int> = emptyList(),
+)
 
 /** L4 query capabilities for the Room-backed local Favorites snapshot. */
 interface FavoriteLocalQuery {
@@ -39,6 +46,8 @@ interface FavoriteLocalQuery {
     )
 
     fun observeFolders(accountId: Int): Flow<Map<String, String>>
+
+    fun observeFolderPreviews(accountId: Int): Flow<Map<Int, FavoriteFolderPreview>> = flowOf(emptyMap())
 
     /**
      * 本地收藏快照里是否有这本漫画。

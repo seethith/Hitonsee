@@ -9,6 +9,7 @@ import com.par9uet.jm.database.dao.FavoriteComicDao
 import com.par9uet.jm.database.dao.FavoriteFolderDao
 import com.par9uet.jm.database.dao.FavoriteMetadataTermDao
 import com.par9uet.jm.database.model.FavoriteComicEntity
+import com.par9uet.jm.favorites.model.FavoriteFolderPreview
 import com.par9uet.jm.favorites.model.FavoriteLocalQuery
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -69,6 +70,36 @@ internal class FavoriteLocalQueryStore(
                 put("0", folders.firstOrNull { it.folderId == 0 }?.name ?: "全部")
                 folders.filter { it.folderId != 0 }
                     .forEach { put(it.folderId.toString(), it.name) }
+            }
+        }
+
+    override fun observeFolderPreviews(accountId: Int): Flow<Map<Int, FavoriteFolderPreview>> =
+        comicDao.observeFolderMembershipOrder(accountId).map { rows ->
+            val byFolder = linkedMapOf<Int, MutableList<Int>>()
+            val allDistinct = LinkedHashSet<Int>()
+            for (row in rows) {
+                byFolder.getOrPut(row.folderId) { mutableListOf() }.add(row.albumId)
+                allDistinct.add(row.albumId)
+            }
+            buildMap {
+                val allList = byFolder[0] ?: allDistinct.toList()
+                put(
+                    0,
+                    FavoriteFolderPreview(
+                        count = allDistinct.size.coerceAtLeast(allList.size),
+                        coverComicIds = allList.take(3),
+                    ),
+                )
+                for ((folderId, ids) in byFolder) {
+                    if (folderId == 0) continue
+                    put(
+                        folderId,
+                        FavoriteFolderPreview(
+                            count = ids.size,
+                            coverComicIds = ids.take(3),
+                        ),
+                    )
+                }
             }
         }
 

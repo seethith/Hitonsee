@@ -64,6 +64,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
@@ -608,6 +609,9 @@ fun ComicReadScreen(
                                 (authState == SessionReadiness.Authenticated && favoriteMembership?.albumId == comic?.id &&
                                     favoriteMembership?.collected != null),
                             surfaceAlpha = glassAlpha,
+                            modifier = Modifier.graphicsLayer {
+                                translationY = -(1f - glassAlpha) * 8.dp.toPx()
+                            },
                             onBack = {
                                 controller?.show(WindowInsetsCompat.Type.systemBars())
                                 exitReader()
@@ -675,6 +679,9 @@ fun ComicReadScreen(
                             if (state == EnterExitState.Visible) 1f else 0f
                         }
                         ToolsBar(
+                            modifier = Modifier.graphicsLayer {
+                                translationY = (1f - glassAlpha) * 8.dp.toPx()
+                            },
                             currentIndex = currentIndexState,
                             pageCount = size,
                             hasMultipleChapters = hasMultipleChapters,

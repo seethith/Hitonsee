@@ -1,5 +1,6 @@
 package com.par9uet.jm.ui.components
 
+import android.net.Uri
 import androidx.compose.runtime.Composable
 import com.par9uet.jm.ui.navigation.LocalMainNavController
 import com.par9uet.jm.ui.theme.ExtendedTheme
@@ -12,6 +13,6 @@ fun ComicWorkTag(label: String) {
         label = label,
         containerColor = family.colorContainer,
         contentColor = family.onColorContainer,
-        onClick = { mainNavController.navigate("comicSearchResult/$label") },
+        onClick = { mainNavController.navigate("comicSearchResult/${Uri.encode(label)}") },
     )
 }

@@ -113,10 +113,12 @@ internal fun CoverBackdropLayers(
     modifier: Modifier = Modifier,
     imageAspectRatio: Float? = null,
 ) {
-    val scrimColor = if (backgroundColor.luminance() < 0.5f) {
-        surfaceColor.copy(alpha = 0xA2.toFloat() / 0xFF)
+    // 克制暗光氛围：暗色模式下将封面模糊透出压低至 ~13%，告别脏粉脏紫雾感，同时保留微弱高级呼吸感
+    val isDark = backgroundColor.luminance() < 0.5f
+    val topScrim = if (isDark) {
+        backgroundColor.copy(alpha = 0.87f)
     } else {
-        Color(0xA2FAFAFA)
+        Color(0xC8FAFAFA)
     }
     Box(modifier.clipToBounds()) {
         if (painter != null) {
@@ -134,10 +136,12 @@ internal fun CoverBackdropLayers(
         Box(Modifier.matchParentSize().drawWithCache {
             val imageHeight = imageAspectRatio?.let { size.width / it } ?: size.height
             val scrim = Brush.verticalGradient(
-                0f to scrimColor,
-                0.4f to scrimColor,
-                0.95f to backgroundColor,
-                1f to backgroundColor,
+                0.00f to topScrim,
+                0.28f to topScrim,
+                0.55f to backgroundColor.copy(alpha = if (isDark) 0.92f else 0.86f),
+                0.78f to backgroundColor.copy(alpha = if (isDark) 0.97f else 0.95f),
+                0.94f to backgroundColor,
+                1.00f to backgroundColor,
                 endY = min(size.height, imageHeight).coerceAtLeast(1f),
             )
             onDrawBehind { drawRect(scrim) }

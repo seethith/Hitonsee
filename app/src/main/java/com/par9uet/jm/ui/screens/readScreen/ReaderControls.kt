@@ -103,11 +103,17 @@ internal fun ReaderTopBar(
 ) {
     val favoritePulse = rememberFavoritePulse()
     val hapticFeedback = LocalHapticFeedback.current
+    // 丝绸 8 段非线性顶栏渐变：在白底漫画页上自然溶出，彻底消除生硬灰黑断层
     val topFeather = remember {
         Brush.verticalGradient(
-            0.0f to Color.Black.copy(alpha = 0.94f),
-            0.78f to Color.Black.copy(alpha = 0.80f),
-            1.0f to Color.Transparent,
+            0.00f to Color.Black.copy(alpha = 0.92f),
+            0.22f to Color.Black.copy(alpha = 0.86f),
+            0.44f to Color.Black.copy(alpha = 0.72f),
+            0.62f to Color.Black.copy(alpha = 0.50f),
+            0.76f to Color.Black.copy(alpha = 0.28f),
+            0.88f to Color.Black.copy(alpha = 0.11f),
+            0.96f to Color.Black.copy(alpha = 0.03f),
+            1.00f to Color.Transparent,
         )
     }
 
@@ -117,7 +123,7 @@ internal fun ReaderTopBar(
             .alpha(surfaceAlpha.coerceIn(0f, 1f))
             .background(topFeather)
             .statusBarsPadding()
-            .padding(horizontal = 6.dp, vertical = 6.dp),
+            .padding(start = 6.dp, end = 6.dp, top = 6.dp, bottom = 18.dp),
         contentAlignment = Alignment.Center,
     ) {
         Row(

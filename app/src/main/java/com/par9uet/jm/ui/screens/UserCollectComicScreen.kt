@@ -41,13 +41,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
+import kotlin.math.abs
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.LoadState
@@ -67,6 +74,8 @@ import com.par9uet.jm.ui.components.PrefetchDiskCoversBelowViewport
 import com.par9uet.jm.ui.components.PullRefreshAndLoadMoreGrid
 import com.par9uet.jm.ui.components.adaptiveComicGridCells
 import com.par9uet.jm.ui.components.comicGridMinCellSize
+import com.par9uet.jm.ui.interaction.ScrollLinkedChromeState
+import com.par9uet.jm.ui.interaction.motionEnabled
 import com.par9uet.jm.ui.interaction.rememberRestoringGridState
 import com.par9uet.jm.ui.models.favoritesListPositionKey
 import com.par9uet.jm.ui.viewModel.UserViewModel
@@ -80,6 +89,7 @@ internal fun UserCollectComicScreen(
     userViewModel: UserViewModel = koinActivityViewModel(),
     topContentPadding: Dp = 0.dp,
     bottomContentPadding: Dp = 0.dp,
+    chromeState: ScrollLinkedChromeState? = null,
 ) {
     val favoritesState by favoritesViewModel.gridUiState.collectAsState()
     val readComicIds by favoritesViewModel.readComicIds.collectAsState()
@@ -102,15 +112,9 @@ internal fun UserCollectComicScreen(
         }
     }
 
-    val folderEntries = remember(favoritesState.folders) {
-        val custom = favoritesState.folders.entries
-            .mapNotNull { (k, v) -> k.toIntOrNull()?.takeIf { it != 0 }?.let { it to v } }
-        if (custom.isEmpty()) emptyList()
-        else listOf(0 to (favoritesState.folders["0"] ?: "全部")) + custom
-    }
-    val hasFolderPills = folderEntries.size > 1
+    // 方案 A：彻底消除重复的文件夹文字胶囊行，仅在有生效筛选条件时显示可移除筛选标签条
     val hasActiveFilterChips = favoritesState.filter.activeFilterCount > 0
-    val hasHeaderSlot = hasFolderPills || hasActiveFilterChips
+    val hasHeaderSlot = hasActiveFilterChips
     val headerOffset = if (hasHeaderSlot) 1 else 0
 
     val favoriteItemCount = collectComicLazyPagingItems.itemCount
@@ -132,6 +136,60 @@ internal fun UserCollectComicScreen(
         itemCount = favoriteItemCount + headerOffset,
         appendComplete = favoriteAppendComplete,
     )
+
+    // 1:1 像素跟手推拉顶/底栏：下滑跟手推走，松手自动吸合，到顶/搜索/多选自动展开
+    val density = LocalDensity.current
+    val chromeTravelPx = with(density) { 68.dp.toPx() }
+    val topGuardPx = with(density) { 24.dp.toPx() }
+    val motion = motionEnabled()
+    val isNearTop by remember(gridState, topGuardPx) {
+        derivedStateOf {
+            gridState.firstVisibleItemIndex == 0 && gridState.firstVisibleItemScrollOffset < topGuardPx.toInt()
+        }
+    }
+    LaunchedEffect(isNearTop, positionKey, collectEditState.editing, favoritesState.searchActive) {
+        if (isNearTop || collectEditState.editing || favoritesState.searchActive) {
+            chromeState?.reveal(animate = motion)
+        }
+    }
+    val favoritesChromeNestedScroll = remember(
+        gridState,
+        chromeTravelPx,
+        topGuardPx,
+        collectEditState.editing,
+        favoritesState.searchActive,
+        chromeState,
+        motion,
+    ) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                val state = chromeState ?: return Offset.Zero
+                if (collectEditState.editing || favoritesState.searchActive) {
+                    state.reveal(animate = motion)
+                    return Offset.Zero
+                }
+                val pastTop = gridState.firstVisibleItemIndex > 0 ||
+                    gridState.firstVisibleItemScrollOffset > topGuardPx
+                state.onScrollDelta(
+                    availableY = available.y,
+                    travelPx = chromeTravelPx,
+                    allowCollapse = pastTop,
+                )
+                return Offset.Zero
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                val state = chromeState ?: return Velocity.Zero
+                val nearTop = gridState.firstVisibleItemIndex == 0 &&
+                    gridState.firstVisibleItemScrollOffset < topGuardPx.toInt()
+                state.settle(
+                    forceReveal = nearTop || collectEditState.editing || favoritesState.searchActive,
+                    animate = motion,
+                )
+                return Velocity.Zero
+            }
+        }
+    }
     PrefetchDiskCoversBelowViewport(
         gridState = gridState,
         itemCount = favoriteItemCount + headerOffset,
@@ -157,7 +215,11 @@ internal fun UserCollectComicScreen(
     }
 
     val gridWithFastScroller: @Composable () -> Unit = {
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(favoritesChromeNestedScroll),
+        ) {
             PullRefreshAndLoadMoreGrid(
                 modifier = Modifier.fillMaxSize(),
                 lazyPagingItems = collectComicLazyPagingItems,
@@ -171,26 +233,21 @@ internal fun UserCollectComicScreen(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(
                     start = 10.dp,
-                    top = topContentPadding + 2.dp,
+                    top = topContentPadding + 4.dp,
                     end = 10.dp,
                     bottom = 14.dp + bottomContentPadding,
                 ),
                 enablePullRefresh = false,
                 stableItemKeys = true,
                 emptyListText = if (favoritesState.syncFailed) {
-                    "本机暂无已同步的收藏，下拉或点击左上角重试"
+                    "本机暂无已同步的收藏，下拉或点击同步图标重试"
                 } else {
                     "当前列表暂无收藏"
                 },
                 headerContent = if (hasHeaderSlot) {
                     {
                         FavoritesGridHeaderBar(
-                            folders = folderEntries,
-                            selectedFolderId = selectedFolderId,
                             filter = favoritesState.filter,
-                            onSelectFolder = {
-                                favoritesViewModel.onIntent(FavoritesIntent.FolderSelected(it))
-                            },
                             onRemoveTag = {
                                 favoritesViewModel.onIntent(FavoritesIntent.TagFilterRemoved(it))
                             },
@@ -216,7 +273,8 @@ internal fun UserCollectComicScreen(
                     comic = comic,
                     editing = collectEditState.editing,
                     selected = comic.id in collectEditState.selectedComicIds,
-                    readBadgeText = if (comic.id in readComicIds) "已读" else null,
+                    readBadgeText = null,
+                    showReadHairline = false,
                     onLongClick = {
                         favoritesViewModel.onIntent(FavoritesIntent.ComicLongPressed(comic.id))
                     },
@@ -265,48 +323,17 @@ internal fun UserCollectComicScreen(
 
 @Composable
 private fun FavoritesGridHeaderBar(
-    folders: List<Pair<Int, String>>,
-    selectedFolderId: Int,
     filter: FavoritesFilter,
-    onSelectFolder: (Int) -> Unit,
     onRemoveTag: (String) -> Unit,
     onRemoveAuthor: (String) -> Unit,
     onResetSort: () -> Unit,
     onClearUnreadOnly: () -> Unit,
     onClearAllFilters: () -> Unit,
 ) {
-    val hapticFeedback = LocalHapticFeedback.current
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        if (folders.size > 1) {
-            val rowState = rememberLazyListState()
-            val selectedIndex = remember(folders, selectedFolderId) {
-                folders.indexOfFirst { it.first == selectedFolderId }
-            }
-            LaunchedEffect(selectedIndex) {
-                if (selectedIndex >= 0) {
-                    val isVisible = rowState.layoutInfo.visibleItemsInfo.any { it.index == selectedIndex }
-                    if (!isVisible) rowState.animateScrollToItem(selectedIndex)
-                }
-            }
-            KujiraAlphaFadingHorizontalRow(
-                listState = rowState,
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                contentPadding = PaddingValues(end = 12.dp),
-            ) {
-                itemsIndexed(folders, key = { _, (id, _) -> "fav_folder_$id" }) { _, (folderId, name) ->
-                    KujiraSoftFilterPill(
-                        label = name,
-                        selected = folderId == selectedFolderId,
-                        onClick = { onSelectFolder(folderId) },
-                    )
-                }
-            }
-        }
-
         if (filter.activeFilterCount > 0) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),

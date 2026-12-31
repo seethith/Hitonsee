@@ -10,6 +10,11 @@ import androidx.sqlite.db.SupportSQLiteQuery
 import com.par9uet.jm.database.model.FavoriteComicEntity
 import kotlinx.coroutines.flow.Flow
 
+data class FavoriteFolderMembershipRow(
+    val folderId: Int,
+    val albumId: Int,
+)
+
 @Dao
 interface FavoriteComicDao {
     @RawQuery(
@@ -37,6 +42,15 @@ interface FavoriteComicDao {
 
     @Query("SELECT albumId FROM favorite_comics WHERE accountId = :accountId")
     suspend fun getAllAlbumIds(accountId: Int): List<Int>
+
+    @Query(
+        "SELECT m.folderId AS folderId, m.albumId AS albumId " +
+            "FROM favorite_folder_memberships m " +
+            "JOIN favorite_comics c ON c.accountId = m.accountId AND c.albumId = m.albumId " +
+            "WHERE m.accountId = :accountId " +
+            "ORDER BY m.folderId ASC, m.remoteOrder ASC"
+    )
+    fun observeFolderMembershipOrder(accountId: Int): Flow<List<FavoriteFolderMembershipRow>>
 
     @Query(
         "SELECT COUNT(*) FROM favorite_folder_memberships m " +

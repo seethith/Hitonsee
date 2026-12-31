@@ -156,9 +156,14 @@ fun ComicSearchScreen(
         searchViewModel.submitSearch(visibleSearchContent, finalExcludedTags)
         val encodedSearchContent = Uri.encode(visibleSearchContent)
         val encodedExcludedTags = Uri.encode(serializeExcludedTags(finalExcludedTags))
-        mainNavController.navigate(
-            "comicSearchResult/$encodedSearchContent?excludedTags=$encodedExcludedTags"
-        )
+        val targetRoute = "comicSearchResult/$encodedSearchContent?excludedTags=$encodedExcludedTags"
+        val previousRoute = mainNavController.previousBackStackEntry?.destination?.route.orEmpty()
+        if (previousRoute.startsWith("comicSearchResult/")) {
+            // 从结果页点开搜索框并提交新搜时，仅弹出当前临时输入页，完整保留底层的旧结果页；
+            // 逐级按返回键时可按浏览顺序依次退回：新结果页 -> 旧结果页 -> 来源详情页。
+            mainNavController.popBackStack()
+        }
+        mainNavController.navigate(targetRoute)
     }
 
     LaunchedEffect(editableInitialContent) {

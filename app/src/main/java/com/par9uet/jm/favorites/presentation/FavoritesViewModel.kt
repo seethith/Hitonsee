@@ -7,6 +7,7 @@ import androidx.paging.PagingConfig
 import androidx.paging.cachedIn
 import com.par9uet.jm.data.models.FavoriteSortOrder
 import com.par9uet.jm.data.models.TagFilterLogic
+import com.par9uet.jm.favorites.model.FavoriteFolderPreview
 import com.par9uet.jm.favorites.model.FavoriteLocalQuery
 import com.par9uet.jm.favorites.model.FavoriteSession
 import com.par9uet.jm.favorites.model.FavoriteListCounts
@@ -110,6 +111,10 @@ class FavoritesViewModel(
     private val folderFlow = accountIdFlow.flatMapLatest { accountId ->
         if (accountId > 0) localQuery.observeFolders(accountId) else flowOf(emptyMap())
     }
+    val folderPreviews: kotlinx.coroutines.flow.StateFlow<Map<Int, FavoriteFolderPreview>> =
+        accountIdFlow.flatMapLatest { accountId ->
+            if (accountId > 0) localQuery.observeFolderPreviews(accountId) else flowOf(emptyMap())
+        }.distinctUntilChanged().stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
     private val tagCountFlow = favoriteTermCountFlow { accountId, folderId ->
         localQuery.observeTagCounts(accountId, folderId)
     }

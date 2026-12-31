@@ -1082,7 +1082,7 @@ fun ComicDetailScreen(
                                     body = {
                                         Column(Modifier.detailEntryContent(), verticalArrangement = Arrangement.spacedBy(ComicDetailSectionSpacing)) {
                                             ComicTagSection(comic, isLoading = comicDetailState.isLoading)
-                                            ComicRelatedSectionHeader()
+                                            HorizontalDivider()
                                             ComicRelatedGridBlock(
                                                 relateList = relateList,
                                                 columns = if (configuredRelatedColumns > 0) relatedColumns else relatedColumns.coerceAtMost(4),
@@ -1093,9 +1093,6 @@ fun ComicDetailScreen(
                             } else {
                                 // 手机: 取消悬浮底栏，黄金拇指区（阅读 + 选集 + 收藏/缓存/订阅）置中位于标签上方，
                                 // 下半屏直接展示相关推荐网格（评论区收进右上角按钮按需弹出）。
-                                val relatedHeaderModifier = Modifier
-                                    .padding(top = ComicDetailSectionSpacing - 10.dp)
-                                    .detailEntryContent()
                                 val relatedRows = remember(relateList, relatedColumns) {
                                     relateList.chunked(relatedColumns)
                                 }
@@ -1235,11 +1232,11 @@ fun ComicDetailScreen(
                                             },
                                         )
                                     }
-                                    item(key = "related_header", contentType = "related_header") {
-                                        ComicRelatedSectionHeader(
-                                            modifier = relatedHeaderModifier
+                                    item(key = "related_divider", contentType = "related_divider") {
+                                        HorizontalDivider(
+                                            modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = ComicDetailHorizontalPadding),
+                                                .padding(horizontal = ComicDetailHorizontalPadding, vertical = 2.dp),
                                         )
                                     }
                                     if (relatedRows.isEmpty()) {

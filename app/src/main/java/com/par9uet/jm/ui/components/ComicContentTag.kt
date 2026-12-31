@@ -1,5 +1,6 @@
 package com.par9uet.jm.ui.components
 
+import android.net.Uri
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
@@ -100,6 +101,6 @@ fun ComicContentTag(label: String) {
         label = label,
         containerColor = family.colorContainer,
         contentColor = family.onColorContainer,
-        onClick = { mainNavController.navigate("comicSearchResult/$label") },
+        onClick = { mainNavController.navigate("comicSearchResult/${Uri.encode(label)}") },
     )
 }

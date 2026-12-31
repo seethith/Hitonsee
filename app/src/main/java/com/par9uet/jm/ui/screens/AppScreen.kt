@@ -190,9 +190,13 @@ fun AppScreen(
                     val searchContent = backStackEntry.arguments?.getString("searchContent") ?: ""
                     val excludedTagsValue = backStackEntry.arguments?.getString("excludedTags") ?: ""
                     val excludedTags = deserializeExcludedTags(excludedTagsValue)
-                    LaunchedEffect(searchContent, excludedTagsValue) {
-                        // 路由参数是本次结果的权威查询；查询变化会 bump revision 换新 Pager。
-                        searchViewModel.enterSearchResult(searchContent, excludedTags)
+                    LaunchedEffect(backStackEntry.id, searchContent, excludedTagsValue) {
+                        // 路由参数 + backStackEntry.id 共同标识本次结果页；独立恢复本层排序/年月与分页缓存。
+                        searchViewModel.enterSearchResult(
+                            searchContent = searchContent,
+                            excludedTags = excludedTags,
+                            entryId = backStackEntry.id,
+                        )
                     }
                     ComicSearchResultScreen()
                 }
