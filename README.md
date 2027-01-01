@@ -1,13 +1,19 @@
 <div align="center">
   <img src="design/logo_readme.png" alt="Hitonsee" width="128">
   <h1>Hitonsee</h1>
-  <p>纯黑无界 OLED 视觉与极速加载体验的禁漫天堂第三方漫画阅读客户端（Android / macOS / Windows）<br>
-  Kotlin + Compose Multiplatform / Jetpack Compose · OkHttp/DoH 多路竞速网络层</p>
+  <p>纯黑无界 OLED 视觉与 Compose 跨平台漫画阅读客户端（Android / macOS / Windows）<br>
+  Kotlin + Compose Multiplatform / Jetpack Compose · OkHttp 模块化网络层</p>
 </div>
 
 <div align="center">
   支持平台：Android 11+ · macOS (Apple Silicon / Intel) · Windows 10/11 · 协议：GPL-3.0
 </div>
+
+> **免责声明（Disclaimer）**
+> 本项目仅为个人用于 Kotlin / Jetpack Compose / Compose Multiplatform 跨平台界面动效与网络架构学习的**免费开源技术项目**。
+> - 本软件仅为纯本地阅读客户端，**不提供、不存储、不托管、不分发任何第三方图片或漫画内容**，亦不包含任何代理服务；
+> - 本项目**永久免费开源，无任何商业化、付费、广告或打赏机制，未设立任何社交交流群组**；
+> - 请严格遵守您所在国家及地区的法律法规，因不当使用产生的任何后果均由使用者自行承担。
 
 ---
 
